@@ -1,0 +1,392 @@
+package com.cadence.podcast.ui.viewmodel
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.cadence.podcast.data.model.AppSettings
+import com.cadence.podcast.data.model.Bookmark
+import com.cadence.podcast.data.model.CuratedPack
+import com.cadence.podcast.data.model.DiscoveredPodcast
+import com.cadence.podcast.data.model.DownloadStatus
+import com.cadence.podcast.data.model.Episode
+import com.cadence.podcast.data.model.PlaybackState
+import com.cadence.podcast.data.model.Podcast
+import com.cadence.podcast.data.model.SleepTimerOption
+import com.cadence.podcast.data.model.SourceConfig
+import com.cadence.podcast.data.model.SourceType
+import com.cadence.podcast.data.repository.PodcastRepository
+import com.cadence.podcast.data.sources.CuratedCatalog
+import com.cadence.podcast.playback.PlaybackController
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class InboxFilter(val label: String) {
+    ALL("All"),
+    UNPLAYED("Unplayed"),
+    IN_PROGRESS("In progress"),
+    DOWNLOADED("Downloaded")
+}
+
+data class DiscoverUiState(
+    val query: String = "",
+    val selectedSource: SourceType? = null,
+    val selectedCategory: String = "All",
+    val isSearching: Boolean = false,
+    val isLoadingCharts: Boolean = false,
+    val searchResults: List<DiscoveredPodcast> = emptyList(),
+    val topCharts: List<DiscoveredPodcast> = CuratedCatalog.allPodcasts,
+    val curatedPacks: List<CuratedPack> = CuratedCatalog.starterPacks,
+    val categories: List<String> = CuratedCatalog.categories
+)
+
+class CadenceViewModel(
+    private val repository: PodcastRepository,
+    val playbackController: PlaybackController
+) : ViewModel() {
+
+    val settings: StateFlow<AppSettings> = repository.settingsStore.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
+
+    val subscribedPodcasts: StateFlow<List<Podcast>> = repository.subscribedPodcastsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val inboxEpisodes: StateFlow<List<Episode>> = repository.inboxEpisodesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val queueEpisodes: StateFlow<List<Episode>> = repository.queueEpisodesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val downloads: StateFlow<List<Episode>> = repository.downloadsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val inProgress: StateFlow<List<Episode>> = repository.inProgressFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val savedEpisodes: StateFlow<List<Episode>> = repository.savedEpisodesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val downloadedBytes: StateFlow<Long> = repository.downloadedBytesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+
+    val sourceConfigs: StateFlow<List<SourceConfig>> = repository.sourceConfigsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val playbackState: StateFlow<PlaybackState> = playbackController.state
+
+    private val _inboxFilter = MutableStateFlow(InboxFilter.ALL)
+    val inboxFilter: StateFlow<InboxFilter> = _inboxFilter.asStateFlow()
+
+    val filteredInbox: StateFlow<List<Episode>> = combine(inboxEpisodes, _inboxFilter) { eps, filter ->
+        when (filter) {
+            InboxFilter.ALL -> eps
+            InboxFilter.UNPLAYED -> eps.filter { !it.isPlayed }
+            InboxFilter.IN_PROGRESS -> eps.filter { it.isInProgress }
+            InboxFilter.DOWNLOADED -> eps.filter { it.downloadStatus == DownloadStatus.DOWNLOADED }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val currentBookmarks: StateFlow<List<Bookmark>> = playbackState
+        .flatMapLatest { state ->
+            val id = state.currentEpisode?.id
+            if (id == null) flowOf(emptyList()) else repository.observeBookmarksForEpisode(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _discoverState = MutableStateFlow(DiscoverUiState())
+    val discoverState: StateFlow<DiscoverUiState> = _discoverState.asStateFlow()
+
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
+    private val _toast = MutableSharedFlow<String>()
+    val toast = _toast.asSharedFlow()
+
+    private var searchJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            playbackController.connect()
+        }
+        refreshTopCharts()
+    }
+
+    fun setInboxFilter(filter: InboxFilter) {
+        _inboxFilter.value = filter
+    }
+
+    fun refreshAllFeeds() {
+        viewModelScope.launch {
+            _isRefreshing.value = true
+            val count = repository.refreshAllSubscriptions(triggerAutoDownload = false)
+            _isRefreshing.value = false
+            _toast.emit(if (count > 0) "Refreshed $count shows" else "Up to date")
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _discoverState.update { it.copy(query = query) }
+        searchJob?.cancel()
+        if (query.isBlank()) {
+            _discoverState.update { it.copy(searchResults = emptyList(), isSearching = false) }
+            return
+        }
+        searchJob = viewModelScope.launch {
+            delay(320L)
+            executeSearch(query)
+        }
+    }
+
+    fun selectDiscoverSource(source: SourceType?) {
+        _discoverState.update { it.copy(selectedSource = source) }
+        val q = _discoverState.value.query
+        if (q.isNotBlank()) {
+            searchJob?.cancel()
+            searchJob = viewModelScope.launch { executeSearch(q) }
+        }
+    }
+
+    fun selectDiscoverCategory(category: String) {
+        _discoverState.update { it.copy(selectedCategory = category) }
+    }
+
+    private suspend fun executeSearch(query: String) {
+        _discoverState.update { it.copy(isSearching = true) }
+        val results = repository.searchAcrossSources(
+            query = query,
+            filterSource = _discoverState.value.selectedSource,
+            regionCode = settings.value.regionCode
+        )
+        _discoverState.update { it.copy(searchResults = results, isSearching = false) }
+    }
+
+    fun refreshTopCharts(regionOverride: String? = null) {
+        viewModelScope.launch {
+            val region = regionOverride ?: settings.value.regionCode
+            _discoverState.update { it.copy(isLoadingCharts = true) }
+            val charts = repository.loadTopCharts(region)
+            _discoverState.update { it.copy(topCharts = charts, isLoadingCharts = false) }
+        }
+    }
+
+    fun setRegion(regionCode: String) {
+        viewModelScope.launch {
+            repository.settingsStore.update { it.copy(regionCode = regionCode) }
+            refreshTopCharts(regionCode)
+        }
+    }
+
+    fun openDiscoveredPodcast(discovered: DiscoveredPodcast, onOpened: (String) -> Unit) {
+        viewModelScope.launch {
+            _toast.emit("Loading ${discovered.title}…")
+            repository.openOrPreviewDiscovered(discovered)
+                .onSuccess { podcast -> onOpened(podcast.id) }
+                .onFailure { _toast.emit(it.message ?: "Unable to load feed") }
+        }
+    }
+
+    fun subscribeDiscovered(discovered: DiscoveredPodcast) {
+        viewModelScope.launch {
+            repository.subscribeToDiscovered(discovered)
+                .onSuccess { _toast.emit("Following ${it.title}") }
+                .onFailure { _toast.emit(it.message ?: "Could not follow podcast") }
+        }
+    }
+
+    fun subscribePack(pack: CuratedPack) {
+        viewModelScope.launch {
+            _toast.emit("Following ${pack.title}…")
+            var added = 0
+            pack.podcasts.forEach { show ->
+                if (repository.subscribeToDiscovered(show).isSuccess) added++
+            }
+            _toast.emit("Added $added shows from ${pack.title}")
+        }
+    }
+
+    fun addPodcastByUrl(
+        rawUrl: String,
+        username: String = "",
+        password: String = "",
+        onOpened: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _toast.emit("Resolving source…")
+            repository.resolveAndPreviewPodcast(rawUrl, username, password)
+                .onSuccess { podcast ->
+                    repository.setSubscribed(podcast.id, true)
+                    _toast.emit("Added ${podcast.title}")
+                    onOpened(podcast.id)
+                }
+                .onFailure { _toast.emit(it.message ?: "Failed to add URL") }
+        }
+    }
+
+    fun observePodcast(podcastId: String): StateFlow<Podcast?> =
+        repository.observePodcast(podcastId)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun observeEpisodesForPodcast(podcastId: String): StateFlow<List<Episode>> =
+        repository.observeEpisodesForPodcast(podcastId)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun refreshSinglePodcast(podcast: Podcast) {
+        viewModelScope.launch {
+            repository.fetchAndStoreFeed(podcast.feedUrl, podcast.sourceId, podcast.isSubscribed)
+                .onSuccess { _toast.emit("Refreshed ${it.title}") }
+                .onFailure { _toast.emit(it.message ?: "Refresh failed") }
+        }
+    }
+
+    fun toggleSubscription(podcast: Podcast) {
+        viewModelScope.launch {
+            val next = !podcast.isSubscribed
+            repository.setSubscribed(podcast.id, next)
+            _toast.emit(if (next) "Following ${podcast.title}" else "Unfollowed ${podcast.title}")
+        }
+    }
+
+    fun setShowSpeed(podcastId: String, speed: Float?) {
+        viewModelScope.launch { repository.setPodcastSpeed(podcastId, speed) }
+    }
+
+    fun setShowAutoDownload(podcastId: String, enabled: Boolean) {
+        viewModelScope.launch { repository.setPodcastAutoDownload(podcastId, enabled) }
+    }
+
+    fun playEpisode(episode: Episode) {
+        playbackController.playEpisode(episode)
+    }
+
+    fun toggleDownload(episode: Episode) {
+        viewModelScope.launch {
+            when (episode.downloadStatus) {
+                DownloadStatus.DOWNLOADED -> {
+                    repository.downloadManager.deleteDownload(episode.id)
+                    _toast.emit("Download removed")
+                }
+                DownloadStatus.DOWNLOADING -> repository.downloadManager.cancelDownload(episode.id)
+                else -> {
+                    repository.downloadManager.enqueueDownload(episode)
+                    _toast.emit("Downloading episode…")
+                }
+            }
+        }
+    }
+
+    fun addToQueue(episodeId: String, playNext: Boolean = false) {
+        viewModelScope.launch {
+            repository.addToQueue(episodeId, playNext)
+            _toast.emit(if (playNext) "Playing next" else "Added to Up Next")
+        }
+    }
+
+    fun removeFromQueue(episodeId: String) {
+        viewModelScope.launch { repository.removeFromQueue(episodeId) }
+    }
+
+    fun moveQueueItem(from: Int, to: Int) {
+        viewModelScope.launch { repository.moveQueueItem(from, to) }
+    }
+
+    fun togglePlayed(episode: Episode) {
+        viewModelScope.launch { repository.markPlayed(episode.id, !episode.isPlayed) }
+    }
+
+    fun toggleSaved(episode: Episode) {
+        viewModelScope.launch { repository.toggleSaved(episode.id, !episode.isSaved) }
+    }
+
+    fun addBookmarkAtCurrent(note: String) {
+        val state = playbackState.value
+        val ep = state.currentEpisode ?: return
+        viewModelScope.launch {
+            repository.addBookmark(ep.id, state.positionMs, note)
+            _toast.emit("Bookmark saved")
+        }
+    }
+
+    fun deleteBookmark(bookmarkId: String) {
+        viewModelScope.launch { repository.deleteBookmark(bookmarkId) }
+    }
+
+    fun saveSourceConfig(config: SourceConfig) {
+        viewModelScope.launch {
+            repository.saveSourceConfig(config)
+            _toast.emit("${config.type.displayName} updated")
+            if (config.type == SourceType.APPLE_PODCASTS) refreshTopCharts()
+        }
+    }
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        viewModelScope.launch { repository.settingsStore.update(transform) }
+    }
+
+    fun syncGPodder() {
+        viewModelScope.launch {
+            _toast.emit("Syncing subscriptions…")
+            repository.syncWithGPodder()
+                .onSuccess { _toast.emit(it) }
+                .onFailure { _toast.emit(it.message ?: "Sync failed") }
+        }
+    }
+
+    fun importOpml(xml: String) {
+        viewModelScope.launch {
+            runCatching { repository.importOpml(xml) }
+                .onSuccess { count ->
+                    _toast.emit("Imported $count subscriptions. Refreshing feeds…")
+                    repository.refreshAllSubscriptions(false)
+                }
+                .onFailure { _toast.emit("Invalid OPML file") }
+        }
+    }
+
+    suspend fun exportOpml(): String = repository.exportOpml()
+
+    fun importLocalAudio(uri: Uri) {
+        viewModelScope.launch {
+            repository.importLocalAudio(uri)
+                .onSuccess { _toast.emit("Added \"${it.title}\" to Local Audio") }
+                .onFailure { _toast.emit(it.message ?: "Import failed") }
+        }
+    }
+
+    fun deleteAllDownloads() {
+        viewModelScope.launch {
+            repository.downloadManager.deleteAllDownloads()
+            _toast.emit("Cleared downloaded episodes")
+        }
+    }
+
+    fun cleanupPlayedDownloads() {
+        viewModelScope.launch {
+            repository.downloadManager.cleanupPlayedDownloads()
+            _toast.emit("Cleaned up played downloads")
+        }
+    }
+
+    fun setSleepTimer(option: SleepTimerOption) = playbackController.setSleepTimer(option)
+
+    class Factory(
+        private val repository: PodcastRepository,
+        private val playbackController: PlaybackController
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return CadenceViewModel(repository, playbackController) as T
+        }
+    }
+}

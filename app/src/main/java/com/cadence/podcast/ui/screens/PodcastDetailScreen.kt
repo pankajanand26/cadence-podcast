@@ -1,0 +1,215 @@
+package com.cadence.podcast.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.cadence.podcast.data.model.Episode
+import com.cadence.podcast.data.model.Podcast
+import com.cadence.podcast.ui.components.ArtworkImage
+import com.cadence.podcast.ui.components.TimelineEpisodeRow
+import com.cadence.podcast.ui.theme.LocalCadencePalette
+import com.cadence.podcast.ui.theme.MonoStyle
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PodcastDetailScreen(
+    podcast: Podcast?,
+    episodes: List<Episode>,
+    currentEpisodeId: String?,
+    isPlaying: Boolean,
+    onBack: () -> Unit,
+    onToggleSubscribe: (Podcast) -> Unit,
+    onRefresh: (Podcast) -> Unit,
+    onSetShowSpeed: (String, Float?) -> Unit,
+    onSetAutoDownload: (String, Boolean) -> Unit,
+    onPlayEpisode: (Episode) -> Unit,
+    onQueueEpisode: (Episode) -> Unit,
+    onDownloadEpisode: (Episode) -> Unit,
+    onTogglePlayed: (Episode) -> Unit,
+    onToggleSaved: (Episode) -> Unit,
+    bottomPadding: PaddingValues
+) {
+    val palette = LocalCadencePalette.current
+    var showMenu by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentPadding = bottomPadding
+    ) {
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.keySurface)
+                        .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", modifier = Modifier.size(18.dp))
+                }
+                if (podcast != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.keySurface)
+                            .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
+                            .clickable { showMenu = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.MoreHoriz, contentDescription = "Options", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+
+        if (podcast != null) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    ArtworkImage(
+                        url = podcast.artworkUrl,
+                        title = podcast.title,
+                        modifier = Modifier
+                            .size(116.dp)
+                            .border(1.dp, palette.hairline, RoundedCornerShape(8.dp)),
+                        cornerRadius = 8.dp
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(podcast.sourceId.uppercase(), style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold))
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(podcast.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(podcast.author, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (podcast.isSubscribed) palette.keySurface else palette.volt)
+                                .border(1.dp, if (podcast.isSubscribed) palette.hairline else palette.onVolt, RoundedCornerShape(4.dp))
+                                .clickable { onToggleSubscribe(podcast) }
+                                .padding(horizontal = 16.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = if (podcast.isSubscribed) "FOLLOWING" else "+ FOLLOW",
+                                style = MonoStyle.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (podcast.isSubscribed) MaterialTheme.colorScheme.onBackground else palette.onVolt
+                                )
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(24.dp))
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 1.dp, color = MaterialTheme.colorScheme.onBackground)
+            }
+        }
+
+        itemsIndexed(episodes, key = { _, ep -> ep.id }) { idx, ep ->
+            val isCurrent = currentEpisodeId == ep.id
+            TimelineEpisodeRow(
+                index = idx,
+                episode = ep,
+                isCurrent = isCurrent,
+                isPlaying = isCurrent && isPlaying,
+                onLoadClick = { onPlayEpisode(ep) },
+                onOpenDetails = { onPlayEpisode(ep) }
+            )
+        }
+        item { Spacer(modifier = Modifier.height(96.dp)) }
+    }
+
+    if (showMenu && podcast != null) {
+        ModalBottomSheet(onDismissRequest = { showMenu = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp)) {
+                Text(podcast.title, style = MaterialTheme.typography.titleLarge)
+                if (podcast.description.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(podcast.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 4)
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Auto-download", style = MaterialTheme.typography.bodyLarge)
+                    Switch(checked = podcast.autoDownload, onCheckedChange = { onSetAutoDownload(podcast.id, it) })
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Text("SPEED OVERRIDE", style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant))
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf<Float?>(null, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
+                        val active = podcast.playbackSpeedOverride == spd
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (active) palette.volt else palette.keySurface)
+                                .clickable { onSetShowSpeed(podcast.id, spd) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = spd?.let { "${it}×" } ?: "AUTO",
+                                style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = if (active) palette.onVolt else MaterialTheme.colorScheme.onBackground)
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    "REFRESH FEED →",
+                    style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.signalRed),
+                    modifier = Modifier.clickable { showMenu = false; onRefresh(podcast) }.padding(vertical = 12.dp)
+                )
+                Spacer(modifier = Modifier.height(22.dp))
+            }
+        }
+    }
+}

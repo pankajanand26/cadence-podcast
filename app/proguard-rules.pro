@@ -1,0 +1,4 @@
+-keepattributes *Annotation*
+-keep class com.cadence.podcast.data.local.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

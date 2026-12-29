@@ -1,0 +1,532 @@
+package com.cadence.podcast.ui.components
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import coil.compose.SubcomposeAsyncImage
+import com.cadence.podcast.data.model.Episode
+import com.cadence.podcast.data.parser.TimeUtils
+import com.cadence.podcast.ui.theme.LocalCadencePalette
+import com.cadence.podcast.ui.theme.MonoStyle
+import com.cadence.podcast.ui.theme.posterSpecFor
+import kotlin.math.abs
+import kotlin.math.sin
+
+/**
+ * Renders remote podcast art when available, or a bespoke Canvas-drawn Bauhaus / vinyl /
+ * signal-bar poster unique to each show (6 geometric compositions, zero generic monogram boxes).
+ */
+@Composable
+fun ArtworkImage(
+    url: String,
+    title: String,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 6.dp
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    if (url.isBlank()) {
+        GeometricPosterArt(seed = title, modifier = modifier.clip(shape))
+    } else {
+        SubcomposeAsyncImage(
+            model = url,
+            contentDescription = title,
+            contentScale = ContentScale.Crop,
+            modifier = modifier.clip(shape),
+            loading = { GeometricPosterArt(seed = title, modifier = Modifier.fillMaxSize()) },
+            error = { GeometricPosterArt(seed = title, modifier = Modifier.fillMaxSize()) }
+        )
+    }
+}
+
+@Composable
+fun GeometricPosterArt(
+    seed: String,
+    modifier: Modifier = Modifier
+) {
+    val spec = remember(seed) { posterSpecFor(seed) }
+    Canvas(modifier = modifier.background(spec.bg)) {
+        val w = size.width
+        val h = size.height
+        val minDim = minOf(w, h)
+        when (spec.patternIndex) {
+            0 -> {
+                // Concentric vinyl grooves + off-center signal dot
+                val center = Offset(w * 0.5f, h * 0.5f)
+                val radii = listOf(0.46f, 0.36f, 0.26f, 0.16f)
+                radii.forEach { r ->
+                    drawCircle(
+                        color = spec.fg,
+                        radius = minDim * r,
+                        center = center,
+                        style = Stroke(width = (minDim * 0.032f).coerceAtLeast(1.5f))
+                    )
+                }
+                drawCircle(color = spec.accent, radius = minDim * 0.11f, center = center)
+            }
+            1 -> {
+                // Bauhaus giant quarter-arc + floating disc
+                drawArc(
+                    color = spec.fg,
+                    startAngle = 0f,
+                    sweepAngle = 180f,
+                    useCenter = true,
+                    topLeft = Offset(-w * 0.1f, -h * 0.45f),
+                    size = Size(w * 1.2f, h * 1.1f)
+                )
+                drawCircle(
+                    color = spec.accent,
+                    radius = minDim * 0.22f,
+                    center = Offset(w * 0.5f, h * 0.72f)
+                )
+            }
+            2 -> {
+                // Bold diagonal signal stripes
+                val stripeW = w * 0.14f
+                for (i in -2..6) {
+                    val x = i * stripeW * 1.55f
+                    drawLine(
+                        color = if (i % 3 == 0) spec.accent else spec.fg,
+                        start = Offset(x, h * 1.1f),
+                        end = Offset(x + w * 0.75f, -h * 0.1f),
+                        strokeWidth = stripeW
+                    )
+                }
+            }
+            3 -> {
+                // Vertical synthesizer soundbars
+                val bars = 7
+                val gap = w * 0.06f
+                val barW = (w - gap * (bars + 1)) / bars
+                val heights = listOf(0.32f, 0.68f, 0.48f, 0.86f, 0.56f, 0.74f, 0.36f)
+                heights.forEachIndexed { idx, frac ->
+                    val bh = h * frac
+                    drawRoundRect(
+                        color = if (idx == 3) spec.accent else spec.fg,
+                        topLeft = Offset(gap + idx * (barW + gap), (h - bh) / 2f),
+                        size = Size(barW, bh),
+                        cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                    )
+                }
+            }
+            4 -> {
+                // Split horizon / dual hemisphere
+                drawRect(
+                    color = spec.fg,
+                    topLeft = Offset(0f, h * 0.5f),
+                    size = Size(w, h * 0.5f)
+                )
+                drawArc(
+                    color = spec.accent,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = true,
+                    topLeft = Offset(w * 0.14f, h * 0.14f),
+                    size = Size(w * 0.72f, h * 0.72f)
+                )
+                drawCircle(
+                    color = spec.bg,
+                    radius = minDim * 0.14f,
+                    center = Offset(w * 0.5f, h * 0.74f)
+                )
+            }
+            else -> {
+                // Precision dot-matrix grid
+                val cols = 4
+                val cellW = w / (cols + 1)
+                val cellH = h / (cols + 1)
+                for (r in 1..cols) {
+                    for (c in 1..cols) {
+                        val isAccent = (r + c) == 5 || (r == 2 && c == 2)
+                        val radius = if (isAccent) minDim * 0.088f else minDim * 0.052f
+                        drawCircle(
+                            color = if (isAccent) spec.accent else spec.fg,
+                            radius = radius,
+                            center = Offset(c * cellW, r * cellH)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Spinning vinyl platter artwork for the tactile Studio player.
+ */
+@Composable
+fun VinylPlatterArt(
+    url: String,
+    title: String,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val transition = rememberInfiniteTransition(label = "vinyl_spin")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 12_000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "vinyl_angle"
+    )
+    val palette = LocalCadencePalette.current
+    val spec = remember(title) { posterSpecFor(title) }
+
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Color(0xFF101010))
+            .border(1.5.dp, palette.deckRule, CircleShape)
+            .graphicsLayer { rotationZ = if (isPlaying) angle else 0f },
+        contentAlignment = Alignment.Center
+    ) {
+        // Concentric record grooves
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val c = Offset(size.width / 2f, size.height / 2f)
+            val maxR = size.minDimension / 2f
+            listOf(0.92f, 0.84f, 0.76f, 0.68f, 0.60f).forEach { frac ->
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.09f),
+                    radius = maxR * frac,
+                    center = c,
+                    style = Stroke(width = 1.5f)
+                )
+            }
+            // Subtle reflection arc
+            drawArc(
+                color = Color.White.copy(alpha = 0.14f),
+                startAngle = 25f,
+                sweepAngle = 55f,
+                useCenter = false,
+                topLeft = Offset(maxR * 0.22f, maxR * 0.22f),
+                size = Size(maxR * 1.56f, maxR * 1.56f),
+                style = Stroke(width = maxR * 0.06f)
+            )
+        }
+        // Center record label
+        ArtworkImage(
+            url = url,
+            title = title,
+            modifier = Modifier
+                .fillMaxSize(0.46f)
+                .clip(CircleShape)
+                .border(2.dp, spec.accent, CircleShape),
+            cornerRadius = 999.dp
+        )
+        // Spindle hole
+        Box(
+            modifier = Modifier
+                .size(12.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF0A0A0A))
+                .border(1.5.dp, Color.White.copy(alpha = 0.65f), CircleShape)
+        )
+    }
+}
+
+/**
+ * Interactive vertical-bar waveform scrubber (tap or drag horizontally to seek).
+ * Inspired by pocket field recorders and studio tape decks.
+ */
+@Composable
+fun InteractiveWaveformScrubber(
+    seed: String,
+    progress: Float,
+    activeColor: Color,
+    inactiveColor: Color,
+    playheadColor: Color,
+    onSeekFraction: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    barCount: Int = 48
+) {
+    val amplitudes = remember(seed, barCount) {
+        val baseHash = abs(seed.hashCode())
+        List(barCount) { idx ->
+            val wave = sin((idx + baseHash % 13) * 0.52) * 0.30 +
+                sin((idx * 1.37) + baseHash % 7) * 0.22
+            val pseudo = ((baseHash + idx * 31) % 19) / 19f
+            (0.24f + abs(wave.toFloat()) * 0.9f + pseudo * 0.22f).coerceIn(0.18f, 1.0f)
+        }
+    }
+
+    val safeProgress = progress.coerceIn(0f, 1f)
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .pointerInput(seed) {
+                detectTapGestures { offset ->
+                    onSeekFraction((offset.x / size.width.toFloat()).coerceIn(0f, 1f))
+                }
+            }
+            .pointerInput(seed) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    onSeekFraction((change.position.x / size.width.toFloat()).coerceIn(0f, 1f))
+                }
+            }
+    ) {
+        val totalW = size.width
+        val totalH = size.height
+        val slotW = totalW / barCount
+        val barW = (slotW * 0.56f).coerceAtLeast(2f)
+        val playheadX = totalW * safeProgress
+
+        amplitudes.forEachIndexed { idx, amp ->
+            val x = idx * slotW + (slotW - barW) / 2f
+            val bh = (totalH * 0.86f * amp).coerceAtLeast(4f)
+            val top = (totalH - bh) / 2f
+            val isPlayed = (idx.toFloat() / barCount) <= safeProgress
+            drawRoundRect(
+                color = if (isPlayed) activeColor else inactiveColor,
+                topLeft = Offset(x, top),
+                size = Size(barW, bh),
+                cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+            )
+        }
+
+        // Razor-sharp Signal Red vertical playhead line
+        drawLine(
+            color = playheadColor,
+            start = Offset(playheadX, 0f),
+            end = Offset(playheadX, totalH),
+            strokeWidth = 3f
+        )
+    }
+}
+
+/**
+ * Editorial numbered timeline row: "01", color-coded show dot, crisp title, monospace duration.
+ * Zero cards, zero nested boxes — pure architectural typography.
+ */
+@Composable
+fun TimelineEpisodeRow(
+    index: Int,
+    episode: Episode,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    onLoadClick: () -> Unit,
+    onOpenDetails: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalCadencePalette.current
+    val spec = remember(episode.podcastTitle) { posterSpecFor(episode.podcastTitle) }
+    val num = (index + 1).toString().padStart(2, '0')
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(if (isCurrent) palette.keySurface else Color.Transparent)
+            .clickable(onClick = onLoadClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (isCurrent && isPlaying) "▶" else num,
+                style = MonoStyle.copy(
+                    fontWeight = FontWeight.Bold,
+                    color = if (isCurrent) palette.signalRed else MaterialTheme.colorScheme.onSurfaceVariant
+                ),
+                modifier = Modifier.width(30.dp)
+            )
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = episode.title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = if (episode.isPlayed) FontWeight.Normal else FontWeight.Bold
+                    ),
+                    color = if (episode.isPlayed) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onBackground
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(spec.bg)
+                            .border(0.5.dp, Color.Black.copy(alpha = 0.2f), CircleShape)
+                    )
+                    Text(
+                        text = episode.podcastTitle.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            val durLabel = when {
+                episode.isPlayed -> "DONE"
+                episode.isInProgress -> "${TimeUtils.formatCompactDuration(episode.remainingMs).uppercase()}"
+                else -> TimeUtils.formatCompactDuration(episode.durationMs).uppercase()
+            }
+            Text(
+                text = durLabel.ifBlank { "—" },
+                style = MonoStyle.copy(
+                    color = if (isCurrent) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant
+                ),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(onClick = onOpenDetails)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            )
+        }
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 20.dp),
+            thickness = 1.dp,
+            color = palette.hairline
+        )
+    }
+}
+
+/**
+ * Floating pill dock replacing generic Material full-width bottom navigation bars.
+ */
+@Composable
+fun FloatingPillDock(
+    labels: List<Pair<String, String>>,
+    selectedRoute: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalCadencePalette.current
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(if (palette.isDark) Color(0xFF1A1A18) else Color(0xFF111111))
+            .border(1.dp, if (palette.isDark) Color(0xFF333330) else Color(0xFF111111), CircleShape)
+            .padding(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        labels.forEach { (route, label) ->
+            val selected = route == selectedRoute
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (selected) palette.volt else Color.Transparent)
+                    .clickable { onSelect(route) }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label.uppercase(),
+                    style = MonoStyle.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = if (selected) palette.onVolt else Color(0xFFAFAFA8)
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun EmptyStateMessage(
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    val palette = LocalCadencePalette.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 56.dp),
+        horizontalAlignment = Alignment.Start
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (actionLabel != null && onAction != null) {
+            Spacer(modifier = Modifier.height(20.dp))
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(palette.volt)
+                    .clickable(onClick = onAction)
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Rounded.PlayArrow, null, tint = palette.onVolt, modifier = Modifier.size(16.dp))
+                Text(
+                    text = actionLabel.uppercase(),
+                    style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt)
+                )
+            }
+        }
+    }
+}

@@ -1,0 +1,254 @@
+package com.cadence.podcast.playback
+
+import android.content.ComponentName
+import android.content.Context
+import android.os.Bundle
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionToken
+import com.cadence.podcast.data.model.Episode
+import com.cadence.podcast.data.model.PlaybackState
+import com.cadence.podcast.data.model.SleepTimerOption
+import com.cadence.podcast.data.repository.PodcastRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.launch
+
+class PlaybackController(
+    private val context: Context,
+    private val repository: PodcastRepository
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var controller: MediaController? = null
+    private var progressJob: Job? = null
+    private var sleepTimerJob: Job? = null
+
+    private val _state = MutableStateFlow(PlaybackState())
+    val state: StateFlow<PlaybackState> = _state.asStateFlow()
+
+    suspend fun connect() {
+        if (controller != null) return
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val mc = MediaController.Builder(context, token).buildAsync().await()
+        controller = mc
+
+        mc.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                _state.update { it.copy(isPlaying = isPlaying) }
+                if (isPlaying) startProgressTicker() else progressJob?.cancel()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                val buffering = playbackState == Player.STATE_BUFFERING
+                _state.update { it.copy(isBuffering = buffering) }
+                if (playbackState == Player.STATE_ENDED && _state.value.sleepTimerOption == SleepTimerOption.END_OF_EPISODE) {
+                    mc.pause()
+                    clearSleepTimer()
+                }
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                _state.update {
+                    it.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        errorMessage = error.localizedMessage ?: "Unable to stream episode"
+                    )
+                }
+            }
+        })
+
+        // Restore last listened episode into mini-player without auto-playing
+        val lastId = repository.settingsStore.lastEpisodeIdFlow.first()
+        val settings = repository.settingsStore.settingsFlow.first()
+        _state.update {
+            it.copy(
+                playbackSpeed = settings.defaultPlaybackSpeed,
+                trimSilence = settings.trimSilence,
+                voiceBoost = settings.voiceBoost
+            )
+        }
+        if (lastId != null && _state.value.currentEpisode == null) {
+            repository.getEpisode(lastId)?.let { ep ->
+                _state.update { it.copy(currentEpisode = ep, positionMs = ep.positionMs, durationMs = ep.durationMs) }
+                loadMetadataExtras(ep)
+            }
+        }
+    }
+
+    fun playEpisode(episode: Episode) {
+        scope.launch {
+            connect()
+            val mc = controller ?: return@launch
+            val settings = repository.settingsStore.settingsFlow.first()
+            val show = repository.getPodcastOnce(episode.podcastId)
+            val speed = show?.playbackSpeedOverride ?: settings.defaultPlaybackSpeed
+            val startPos = when {
+                episode.positionMs > 0L && !episode.isPlayed -> episode.positionMs
+                (show?.skipIntroSeconds ?: 0) > 0 -> (show!!.skipIntroSeconds * 1000L)
+                else -> 0L
+            }
+
+            val mediaItem = PlaybackService.buildMediaItem(episode)
+            mc.setMediaItem(mediaItem)
+            mc.playbackParameters = PlaybackParameters(speed)
+            sendCustomToggle(PlaybackService.CMD_SET_TRIM_SILENCE, settings.trimSilence)
+            sendCustomToggle(PlaybackService.CMD_SET_VOICE_BOOST, settings.voiceBoost)
+            mc.prepare()
+            if (startPos > 0L) mc.seekTo(startPos)
+            mc.play()
+
+            repository.settingsStore.setLastEpisodeId(episode.id)
+            _state.update {
+                it.copy(
+                    currentEpisode = episode,
+                    isPlaying = true,
+                    isBuffering = true,
+                    positionMs = startPos,
+                    durationMs = episode.durationMs,
+                    playbackSpeed = speed,
+                    trimSilence = settings.trimSilence,
+                    voiceBoost = settings.voiceBoost,
+                    chapters = emptyList(),
+                    transcriptCues = emptyList(),
+                    errorMessage = null
+                )
+            }
+            loadMetadataExtras(episode)
+            startProgressTicker()
+        }
+    }
+
+    private fun loadMetadataExtras(episode: Episode) {
+        scope.launch {
+            val chapters = repository.loadChapters(episode)
+            _state.update { s -> if (s.currentEpisode?.id == episode.id) s.copy(chapters = chapters) else s }
+        }
+        scope.launch {
+            val cues = repository.loadTranscript(episode)
+            _state.update { s -> if (s.currentEpisode?.id == episode.id) s.copy(transcriptCues = cues) else s }
+        }
+    }
+
+    fun togglePlayPause() {
+        val current = _state.value.currentEpisode ?: return
+        scope.launch {
+            connect()
+            val mc = controller ?: return@launch
+            if (mc.mediaItemCount == 0 || mc.currentMediaItem?.mediaId != current.id) {
+                playEpisode(current)
+                return@launch
+            }
+            if (mc.isPlaying) mc.pause() else mc.play()
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        val safePos = positionMs.coerceAtLeast(0L)
+        controller?.seekTo(safePos)
+        _state.update { it.copy(positionMs = safePos) }
+    }
+
+    fun skipBy(deltaSeconds: Int) {
+        val mc = controller ?: return
+        val target = (mc.currentPosition + deltaSeconds * 1000L).coerceAtLeast(0L)
+        val dur = mc.duration.takeIf { it > 0 }
+        val finalPos = if (dur != null) target.coerceAtMost(dur) else target
+        mc.seekTo(finalPos)
+        _state.update { it.copy(positionMs = finalPos) }
+    }
+
+    fun setPlaybackSpeed(speed: Float, applyToCurrentShowOnly: Boolean = false) {
+        val clamped = speed.coerceIn(0.5f, 3.0f)
+        controller?.playbackParameters = PlaybackParameters(clamped)
+        _state.update { it.copy(playbackSpeed = clamped) }
+        scope.launch {
+            val ep = _state.value.currentEpisode
+            if (applyToCurrentShowOnly && ep != null) {
+                repository.setPodcastSpeed(ep.podcastId, clamped)
+            } else {
+                repository.settingsStore.update { it.copy(defaultPlaybackSpeed = clamped) }
+            }
+        }
+    }
+
+    fun toggleTrimSilence() {
+        val next = !_state.value.trimSilence
+        sendCustomToggle(PlaybackService.CMD_SET_TRIM_SILENCE, next)
+        _state.update { it.copy(trimSilence = next) }
+        scope.launch { repository.settingsStore.update { it.copy(trimSilence = next) } }
+    }
+
+    fun toggleVoiceBoost() {
+        val next = !_state.value.voiceBoost
+        sendCustomToggle(PlaybackService.CMD_SET_VOICE_BOOST, next)
+        _state.update { it.copy(voiceBoost = next) }
+        scope.launch { repository.settingsStore.update { it.copy(voiceBoost = next) } }
+    }
+
+    fun setSleepTimer(option: SleepTimerOption) {
+        sleepTimerJob?.cancel()
+        if (option == SleepTimerOption.OFF) {
+            clearSleepTimer()
+            return
+        }
+        if (option == SleepTimerOption.END_OF_EPISODE) {
+            _state.update { it.copy(sleepTimerOption = option, sleepTimerRemainingMs = null) }
+            return
+        }
+        val duration = option.durationMs ?: return
+        _state.update { it.copy(sleepTimerOption = option, sleepTimerRemainingMs = duration) }
+        sleepTimerJob = scope.launch {
+            var remaining = duration
+            while (remaining > 0L) {
+                delay(1_000L)
+                remaining -= 1_000L
+                _state.update { it.copy(sleepTimerRemainingMs = remaining.coerceAtLeast(0L)) }
+            }
+            controller?.pause()
+            clearSleepTimer()
+        }
+    }
+
+    fun clearError() {
+        _state.update { it.copy(errorMessage = null) }
+    }
+
+    private fun clearSleepTimer() {
+        sleepTimerJob?.cancel()
+        _state.update { it.copy(sleepTimerOption = SleepTimerOption.OFF, sleepTimerRemainingMs = null) }
+    }
+
+    private fun sendCustomToggle(action: String, enabled: Boolean) {
+        val bundle = Bundle().apply { putBoolean(PlaybackService.ARG_ENABLED, enabled) }
+        controller?.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), bundle)
+    }
+
+    private fun startProgressTicker() {
+        progressJob?.cancel()
+        progressJob = scope.launch {
+            while (true) {
+                val mc = controller ?: break
+                _state.update {
+                    it.copy(
+                        positionMs = mc.currentPosition.coerceAtLeast(0L),
+                        durationMs = mc.duration.takeIf { d -> d > 0L } ?: it.durationMs,
+                        isPlaying = mc.isPlaying
+                    )
+                }
+                delay(500L)
+            }
+        }
+    }
+}

@@ -1,0 +1,349 @@
+package com.cadence.podcast.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.cadence.podcast.data.model.DiscoveredPodcast
+import com.cadence.podcast.ui.components.ArtworkImage
+import com.cadence.podcast.ui.theme.LocalCadencePalette
+import com.cadence.podcast.ui.theme.MonoStyle
+import com.cadence.podcast.ui.viewmodel.DiscoverUiState
+
+private val RadioBands = listOf("TECH", "NEWS", "BUSINESS", "DESIGN", "HISTORY", "SCIENCE", "SECURITY")
+
+/**
+ * Tactile Radio Tuner Search ("FIND"):
+ * Oversized hairline input + bold one-tap frequency/genre preset keys + live multi-directory results.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DiscoverScreen(
+    state: DiscoverUiState,
+    subscribedFeedUrls: Set<String>,
+    onQueryChange: (String) -> Unit,
+    onOpenPodcast: (DiscoveredPodcast) -> Unit,
+    onSubscribe: (DiscoveredPodcast) -> Unit,
+    onAddUrl: (url: String, user: String, pass: String) -> Unit,
+    bottomPadding: PaddingValues
+) {
+    val palette = LocalCadencePalette.current
+    var showAddUrlSheet by remember { mutableStateOf(false) }
+
+    val displayedShows = if (state.query.isNotBlank()) state.searchResults else state.topCharts
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentPadding = bottomPadding
+    ) {
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 22.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "ALL SOURCES ACTIVE",
+                        style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(palette.volt)
+                            .clickable { showAddUrlSheet = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "+ RSS / LINK",
+                            style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Find",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+
+                OutlinedTextField(
+                    value = state.query,
+                    onValueChange = onQueryChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Tune show, host, or topic…", style = MaterialTheme.typography.bodyLarge) },
+                    trailingIcon = {
+                        if (state.query.isNotBlank()) {
+                            IconButton(onClick = { onQueryChange("") }) {
+                                Icon(Icons.Rounded.Close, "Clear", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(6.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.onBackground,
+                        unfocusedBorderColor = palette.hairline,
+                        focusedContainerColor = palette.keySurface,
+                        unfocusedContainerColor = palette.keySurface
+                    )
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+        }
+
+        // Tactile Radio Band preset dial
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                RadioBands.forEach { band ->
+                    val selected = state.query.equals(band, ignoreCase = true)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (selected) palette.volt else palette.keySurface)
+                            .border(
+                                1.dp,
+                                if (selected) palette.onVolt else palette.hairline,
+                                RoundedCornerShape(4.dp)
+                            )
+                            .clickable { onQueryChange(if (selected) "" else band.lowercase()) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = band,
+                            style = MonoStyle.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) palette.onVolt else MaterialTheme.colorScheme.onBackground
+                            )
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+        }
+
+        if (state.isSearching) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                }
+            }
+        } else {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (state.query.isNotBlank()) "RESULTS" else "TOP FREQUENCIES",
+                        style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    )
+                    Text(
+                        text = "${displayedShows.size}",
+                        style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+            }
+            itemsIndexed(displayedShows, key = { idx, it -> "${idx}_${it.sourceType.id}_${it.feedUrl}" }) { idx, show ->
+                val isSub = show.feedUrl in subscribedFeedUrls
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenPodcast(show) }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = (idx + 1).toString().padStart(2, '0'),
+                            style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+                            modifier = Modifier.width(26.dp)
+                        )
+                        ArtworkImage(
+                            url = show.artworkUrl,
+                            title = show.title,
+                            modifier = Modifier.size(48.dp),
+                            cornerRadius = 6.dp
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = show.title,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${show.genre.uppercase()} · ${show.sourceType.shortName.uppercase()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isSub) palette.volt else palette.keySurface)
+                                .border(1.dp, if (isSub) palette.onVolt else palette.hairline, RoundedCornerShape(6.dp))
+                                .clickable { onSubscribe(show) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isSub) Icons.Rounded.Check else Icons.Rounded.Add,
+                                contentDescription = if (isSub) "Following" else "Follow",
+                                tint = if (isSub) palette.onVolt else MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                        thickness = 1.dp,
+                        color = palette.hairline
+                    )
+                }
+            }
+        }
+        item { Spacer(modifier = Modifier.height(96.dp)) }
+    }
+
+    if (showAddUrlSheet) {
+        var url by remember { mutableStateOf("") }
+        var showAuth by remember { mutableStateOf(false) }
+        var user by remember { mutableStateOf("") }
+        var pass by remember { mutableStateOf("") }
+
+        ModalBottomSheet(
+            onDismissRequest = { showAddUrlSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 10.dp)
+            ) {
+                Text("CONNECT SOURCE URL", style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold))
+                Spacer(modifier = Modifier.height(6.dp))
+                Text("RSS, Atom, YouTube, Apple, Spotify, or Pocket Casts link.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(modifier = Modifier.height(14.dp))
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    placeholder = { Text("https://...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(6.dp)
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = if (showAuth) "HIDE CREDENTIALS" else "+ PRIVATE FEED AUTH",
+                    style = MonoStyle.copy(color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold),
+                    modifier = Modifier
+                        .clickable { showAuth = !showAuth }
+                        .padding(vertical = 8.dp)
+                )
+                if (showAuth) {
+                    OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(6.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(value = pass, onValueChange = { pass = it }, label = { Text("Password / Token") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(6.dp))
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Button(
+                    onClick = {
+                        if (url.isNotBlank()) {
+                            showAddUrlSheet = false
+                            onAddUrl(url.trim(), user, pass)
+                        }
+                    },
+                    enabled = url.isNotBlank(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.volt, contentColor = palette.onVolt)
+                ) {
+                    Text("TUNE IN", style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt))
+                }
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+    }
+}
