@@ -91,16 +91,31 @@ class YouTubeAudioResolverTest {
             mapOf(
                 "User-Agent" to listOf("CustomInnerTubeClient/1.0"),
                 "Content-Length" to listOf("999"),
+                "Accept-Encoding" to listOf("gzip, deflate, br"),
                 "X-YouTube-Client-Name" to listOf("101")
             )
         )
         assertEquals("CustomInnerTubeClient/1.0", customHeaders["User-Agent"])
         assertNull(customHeaders["Content-Length"])
+        assertNull(customHeaders["Accept-Encoding"])
         assertEquals("101", customHeaders["X-YouTube-Client-Name"])
         assertEquals("en-US, en;q=0.9", customHeaders["Accept-Language"])
 
         val defaultHeaders = YouTubeAudioResolver.buildOkHttpHeaders(emptyMap())
         assertEquals(YouTubeAudioResolver.DEFAULT_USER_AGENT, defaultHeaders["User-Agent"])
+    }
+
+    @Test
+    fun ipv4FirstDnsSortsIpv4BeforeIpv6() {
+        val fakeDns = object : okhttp3.Dns {
+            override fun lookup(hostname: String): List<java.net.InetAddress> = listOf(
+                java.net.InetAddress.getByName("2404:6800:4009:81c::200e"),
+                java.net.InetAddress.getByName("142.250.193.206")
+            )
+        }
+        val sorted = YouTubeAudioResolver.ipv4FirstDns(fakeDns).lookup("www.youtube.com")
+        assertTrue(sorted.first() is java.net.Inet4Address)
+        assertEquals("142.250.193.206", sorted.first().hostAddress)
     }
 
     @Test

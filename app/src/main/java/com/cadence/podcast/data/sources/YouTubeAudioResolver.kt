@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.Dns
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -22,6 +23,8 @@ import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.stream.StreamInfo
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -203,7 +206,7 @@ class YouTubeAudioResolver(private val client: OkHttpClient) {
 
     companion object {
         private const val TAG = "YouTubeAudioResolver"
-        const val EXTRACTION_TIMEOUT_MS: Long = 45_000L
+        const val EXTRACTION_TIMEOUT_MS: Long = 90_000L
         const val DEFAULT_USER_AGENT: String =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
         const val CACHE_TTL_MS: Long = 30 * 60_000L
@@ -226,7 +229,7 @@ class YouTubeAudioResolver(private val client: OkHttpClient) {
 
         internal fun recordHttpEvent(entry: String) {
             recentHttpTrace.add(entry)
-            while (recentHttpTrace.size > 12) {
+            while (recentHttpTrace.size > 16) {
                 recentHttpTrace.removeAt(0)
             }
         }
@@ -254,6 +257,13 @@ class YouTubeAudioResolver(private val client: OkHttpClient) {
             if (trimmed.isBlank()) return ""
             val matched = FIRST_URL_REGEX.find(trimmed)?.value ?: trimmed
             return matched.trimEnd('.', ',', ';', ')', ']', '>', '"', '\'')
+        }
+
+        fun ipv4FirstDns(delegate: Dns = Dns.SYSTEM): Dns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val addresses = delegate.lookup(hostname)
+                return addresses.sortedBy { if (it is Inet4Address) 0 else 1 }
+            }
         }
 
         fun inMemoryCookieJar(): CookieJar = object : CookieJar {
@@ -291,6 +301,12 @@ class YouTubeAudioResolver(private val client: OkHttpClient) {
             val builder = Headers.Builder()
             rawHeaders.forEach { (name, values) ->
                 if (name.equals("Content-Length", ignoreCase = true)) return@forEach
+                // OkHttp only auto-decompresses gzip; drop Accept-Encoding containing br/zstd
+                if (name.equals("Accept-Encoding", ignoreCase = true) &&
+                    values.any { it.contains("br", true) || it.contains("zstd", true) }
+                ) {
+                    return@forEach
+                }
                 builder.removeAll(name)
                 values.forEach { value -> builder.add(name, value) }
             }
@@ -319,7 +335,7 @@ class YouTubeAudioResolver(private val client: OkHttpClient) {
                 detail.contains("Sign in to confirm", ignoreCase = true) ->
                     "YouTube blocked anonymous access (bot check). Try another network or retry later."
                 detail.contains("Timed out waiting for", ignoreCase = true) ->
-                    "YouTube extraction timed out after 45s. Check connection and retry."
+                    "YouTube extraction timed out after 90s. Check connection and retry."
                 detail.isBlank() -> "YouTube error ($type)$cause"
                 else -> "YouTube error ($type): $detail$cause"
             }
@@ -411,21 +427,30 @@ private class OkHttpNewPipeDownloader(private val client: OkHttpClient) : Downlo
             .headers(headers)
             .build()
 
-        client.newCall(okReq).execute().use { res ->
-            val shortTarget = "${okReq.url.host}${okReq.url.encodedPath}".take(42)
-            YouTubeAudioResolver.recordHttpEvent("${okReq.method} $shortTarget=${res.code}")
-            if (res.code == 429) {
-                throw ReCaptchaException("reCaptcha Challenge requested", request.url())
+        val shortTarget = "${okReq.url.host}${okReq.url.encodedPath}".take(44)
+        val startedNs = System.nanoTime()
+        YouTubeAudioResolver.recordHttpEvent("TRY ${okReq.method} $shortTarget")
+        try {
+            client.newCall(okReq).execute().use { res ->
+                val ms = (System.nanoTime() - startedNs) / 1_000_000L
+                YouTubeAudioResolver.recordHttpEvent("${okReq.method} $shortTarget=${res.code} (${ms}ms)")
+                if (res.code == 429) {
+                    throw ReCaptchaException("reCaptcha Challenge requested", request.url())
+                }
+                val responseBody = res.body?.string() ?: ""
+                val responseHeaders = res.headers.toMultimap()
+                return NpResponse(
+                    res.code,
+                    res.message,
+                    responseHeaders,
+                    responseBody,
+                    res.request.url.toString()
+                )
             }
-            val responseBody = res.body?.string() ?: ""
-            val responseHeaders = res.headers.toMultimap()
-            return NpResponse(
-                res.code,
-                res.message,
-                responseHeaders,
-                responseBody,
-                res.request.url.toString()
-            )
+        } catch (t: Throwable) {
+            val ms = (System.nanoTime() - startedNs) / 1_000_000L
+            YouTubeAudioResolver.recordHttpEvent("FAIL ${okReq.method} $shortTarget ${t.javaClass.simpleName} (${ms}ms)")
+            throw t
         }
     }
 }
