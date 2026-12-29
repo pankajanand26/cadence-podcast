@@ -3,9 +3,15 @@ package com.cadence.podcast.ui.navigation
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import android.app.Activity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -141,6 +147,16 @@ fun CadenceApp(
         ThemeMode.SYSTEM -> isSystemDark
     }
 
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val insets = WindowCompat.getInsetsController(window, view)
+            insets.isAppearanceLightStatusBars = !isCurrentlyDark
+            insets.isAppearanceLightNavigationBars = !isCurrentlyDark
+        }
+    }
+
     CadenceTheme(themeMode = settings.themeMode) {
         Box(modifier = Modifier.fillMaxSize()) {
             Scaffold(
@@ -155,6 +171,10 @@ fun CadenceApp(
                 NavHost(
                     navController = navController,
                     startDestination = "now",
+                    enterTransition = { EnterTransition.None },
+                    exitTransition = { ExitTransition.None },
+                    popEnterTransition = { EnterTransition.None },
+                    popExitTransition = { ExitTransition.None },
                     modifier = Modifier
                         .fillMaxSize()
                         .background(MaterialTheme.colorScheme.background)
@@ -265,8 +285,10 @@ fun CadenceApp(
                         arguments = listOf(navArgument("podcastId") { type = NavType.StringType })
                     ) { backStackEntry ->
                         val podcastId = backStackEntry.arguments?.getString("podcastId").orEmpty()
-                        val podcast by viewModel.observePodcast(podcastId).collectAsState()
-                        val episodes by viewModel.observeEpisodesForPodcast(podcastId).collectAsState()
+                        val podcastFlow = remember(podcastId) { viewModel.observePodcast(podcastId) }
+                        val episodesFlow = remember(podcastId) { viewModel.observeEpisodesForPodcast(podcastId) }
+                        val podcast by podcastFlow.collectAsState()
+                        val episodes by episodesFlow.collectAsState()
 
                         PodcastDetailScreen(
                             podcast = podcast,

@@ -234,13 +234,20 @@ class CadenceViewModel(
         }
     }
 
+    private val podcastFlows = java.util.concurrent.ConcurrentHashMap<String, StateFlow<Podcast?>>()
+    private val episodeListFlows = java.util.concurrent.ConcurrentHashMap<String, StateFlow<List<Episode>>>()
+
     fun observePodcast(podcastId: String): StateFlow<Podcast?> =
-        repository.observePodcast(podcastId)
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        podcastFlows.getOrPut(podcastId) {
+            repository.observePodcast(podcastId)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        }
 
     fun observeEpisodesForPodcast(podcastId: String): StateFlow<List<Episode>> =
-        repository.observeEpisodesForPodcast(podcastId)
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        episodeListFlows.getOrPut(podcastId) {
+            repository.observeEpisodesForPodcast(podcastId)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        }
 
     fun refreshSinglePodcast(podcast: Podcast) {
         viewModelScope.launch {

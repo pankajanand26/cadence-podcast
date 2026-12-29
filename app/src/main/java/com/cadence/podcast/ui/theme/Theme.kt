@@ -7,6 +7,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -23,6 +24,7 @@ import kotlin.math.abs
  * - Signal Red (#E63228 / #FF3B30) live tape playhead & REC indicator
  * - Zero blue, zero pink, zero purple, zero cliché orange-on-white.
  */
+@Immutable
 data class CadencePalette(
     val isDark: Boolean,
     val hairline: Color,
@@ -38,27 +40,43 @@ data class CadencePalette(
     val deckRule: Color
 )
 
-val LocalCadencePalette = staticCompositionLocalOf {
-    CadencePalette(
-        isDark = false,
-        hairline = Color(0xFFE2E2DC),
-        keySurface = Color(0xFFF2F2EE),
-        volt = Color(0xFFB8F200),
-        onVolt = Color(0xFF0D0D0D),
-        signalRed = Color(0xFFE63228),
-        emerald = Color(0xFF00A859),
-        warning = Color(0xFFD99A00),
-        deckSurface = Color(0xFF101010),
-        deckInk = Color(0xFFF7F7F2),
-        deckMuted = Color(0xFF8C8C84),
-        deckRule = Color(0xFF282825)
-    )
-}
+private val LightCadencePalette = CadencePalette(
+    isDark = false,
+    hairline = Color(0xFFE2E2DC),
+    keySurface = Color(0xFFF2F2EE),
+    volt = Color(0xFFB8F200),
+    onVolt = Color(0xFF0D0D0D),
+    signalRed = Color(0xFFE63228),
+    emerald = Color(0xFF00A859),
+    warning = Color(0xFFD99A00),
+    deckSurface = Color(0xFF111111),
+    deckInk = Color(0xFFF7F7F2),
+    deckMuted = Color(0xFF94948C),
+    deckRule = Color(0xFF2A2A27)
+)
+
+private val DarkCadencePalette = CadencePalette(
+    isDark = true,
+    hairline = Color(0xFF242422),
+    keySurface = Color(0xFF1E1E1C),
+    volt = Color(0xFFC8FF00),
+    onVolt = Color(0xFF0A0A0A),
+    signalRed = Color(0xFFFF3B30),
+    emerald = Color(0xFF00C972),
+    warning = Color(0xFFFFD400),
+    deckSurface = Color(0xFF171715),
+    deckInk = Color(0xFFF5F5F0),
+    deckMuted = Color(0xFF8F8F88),
+    deckRule = Color(0xFF2B2B28)
+)
+
+val LocalCadencePalette = staticCompositionLocalOf { LightCadencePalette }
 
 /**
  * High-contrast Swiss/Bauhaus poster ink specifications for generative podcast cover art.
  * Each show renders a distinct geometric vinyl/poster composition (no boring 2-letter boxes).
  */
+@Immutable
 data class PosterSpec(
     val bg: Color,
     val fg: Color,
@@ -204,37 +222,8 @@ fun CadenceTheme(
         ThemeMode.SYSTEM -> systemDark
     }
 
-    val (colors, extra) = if (isDark) {
-        CarbonDarkScheme to CadencePalette(
-            isDark = true,
-            hairline = Color(0xFF242422),
-            keySurface = Color(0xFF1E1E1C),
-            volt = Color(0xFFC8FF00),
-            onVolt = Color(0xFF0A0A0A),
-            signalRed = Color(0xFFFF3B30),
-            emerald = Color(0xFF00C972),
-            warning = Color(0xFFFFD400),
-            deckSurface = Color(0xFF171715),
-            deckInk = Color(0xFFF5F5F0),
-            deckMuted = Color(0xFF8F8F88),
-            deckRule = Color(0xFF2B2B28)
-        )
-    } else {
-        GalleryLightScheme to CadencePalette(
-            isDark = false,
-            hairline = Color(0xFFE2E2DC),
-            keySurface = Color(0xFFF2F2EE),
-            volt = Color(0xFFB8F200),
-            onVolt = Color(0xFF0D0D0D),
-            signalRed = Color(0xFFE63228),
-            emerald = Color(0xFF00A859),
-            warning = Color(0xFFD99A00),
-            deckSurface = Color(0xFF111111),
-            deckInk = Color(0xFFF7F7F2),
-            deckMuted = Color(0xFF94948C),
-            deckRule = Color(0xFF2A2A27)
-        )
-    }
+    val colors = if (isDark) CarbonDarkScheme else GalleryLightScheme
+    val extra = if (isDark) DarkCadencePalette else LightCadencePalette
 
     CompositionLocalProvider(LocalCadencePalette provides extra) {
         MaterialTheme(

@@ -1,11 +1,14 @@
 package com.cadence.podcast.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -49,7 +52,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.alpha
 import com.cadence.podcast.data.model.Episode
 import com.cadence.podcast.data.parser.TimeUtils
 import com.cadence.podcast.ui.theme.LocalCadencePalette
@@ -61,6 +66,8 @@ import kotlin.math.sin
 /**
  * Renders remote podcast art when available, or a bespoke Canvas-drawn Bauhaus / vinyl /
  * signal-bar poster unique to each show (6 geometric compositions, zero generic monogram boxes).
+ * Uses plain AsyncImage layered over a stable poster backdrop (never SubcomposeAsyncImage) to
+ * eliminate subcomposition flashing and scroll/recomposition flicker.
  */
 @Composable
 fun ArtworkImage(
@@ -73,14 +80,29 @@ fun ArtworkImage(
     if (url.isBlank()) {
         GeometricPosterArt(seed = title, modifier = modifier.clip(shape))
     } else {
-        SubcomposeAsyncImage(
-            model = url,
-            contentDescription = title,
-            contentScale = ContentScale.Crop,
-            modifier = modifier.clip(shape),
-            loading = { GeometricPosterArt(seed = title, modifier = Modifier.fillMaxSize()) },
-            error = { GeometricPosterArt(seed = title, modifier = Modifier.fillMaxSize()) }
-        )
+        val context = LocalContext.current
+        val request = remember(url) {
+            ImageRequest.Builder(context)
+                .data(url)
+                .crossfade(false)
+                .build()
+        }
+        var loaded by remember(url) { mutableStateOf(false) }
+        Box(modifier = modifier.clip(shape)) {
+            if (!loaded) {
+                GeometricPosterArt(seed = title, modifier = Modifier.fillMaxSize())
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                onSuccess = { loaded = true },
+                onError = { loaded = false },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(if (loaded) 1f else 0f)
+            )
+        }
     }
 }
 
@@ -206,25 +228,31 @@ fun VinylPlatterArt(
     isPlaying: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val transition = rememberInfiniteTransition(label = "vinyl_spin")
-    val angle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 12_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "vinyl_angle"
-    )
+    val rotation = remember { Animatable(0f) }
+    LaunchedEffect(isPlaying) {
+        if (isPlaying) {
+            val start = rotation.value % 360f
+            rotation.snapTo(start)
+            rotation.animateTo(
+                targetValue = start + 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 12_000, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                )
+            )
+        } else {
+            rotation.stop()
+        }
+    }
     val palette = LocalCadencePalette.current
     val spec = remember(title) { posterSpecFor(title) }
 
     Box(
         modifier = modifier
+            .graphicsLayer { rotationZ = rotation.value }
             .clip(CircleShape)
             .background(Color(0xFF101010))
-            .border(1.5.dp, palette.deckRule, CircleShape)
-            .graphicsLayer { rotationZ = if (isPlaying) angle else 0f },
+            .border(1.5.dp, palette.deckRule, CircleShape),
         contentAlignment = Alignment.Center
     ) {
         // Concentric record grooves

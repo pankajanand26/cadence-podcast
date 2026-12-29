@@ -240,13 +240,24 @@ class PlaybackController(
         progressJob = scope.launch {
             while (true) {
                 val mc = controller ?: break
-                _state.update {
-                    it.copy(
-                        positionMs = mc.currentPosition.coerceAtLeast(0L),
-                        durationMs = mc.duration.takeIf { d -> d > 0L } ?: it.durationMs,
-                        isPlaying = mc.isPlaying
-                    )
+                val playing = mc.isPlaying
+                val pos = mc.currentPosition.coerceAtLeast(0L)
+                val dur = mc.duration.takeIf { d -> d > 0L } ?: _state.value.durationMs
+                val current = _state.value
+                if (
+                    current.isPlaying != playing ||
+                    current.durationMs != dur ||
+                    (playing && current.positionMs / 1000L != pos / 1000L)
+                ) {
+                    _state.update {
+                        it.copy(
+                            positionMs = pos,
+                            durationMs = dur,
+                            isPlaying = playing
+                        )
+                    }
                 }
+                if (!playing) break
                 delay(500L)
             }
         }
