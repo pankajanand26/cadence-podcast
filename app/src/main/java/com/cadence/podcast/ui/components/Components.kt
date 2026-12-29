@@ -713,7 +713,7 @@ fun CreateEditPlaylistDialog(
     )
 }
 
-@androidx.compose.material3.ExperimentalMaterial3Api
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun PlaylistPickerSheet(
     episode: Episode,
