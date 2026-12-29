@@ -51,6 +51,7 @@ import com.cadence.podcast.data.sources.PodcastSourceAdapter
 import com.cadence.podcast.data.sources.ResolvedFeed
 import com.cadence.podcast.data.sources.TaddySource
 import com.cadence.podcast.data.sources.UrlAndShareResolver
+import com.cadence.podcast.data.sources.YouTubeAudioResolver
 import com.cadence.podcast.work.EpisodeDownloadManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -77,7 +78,8 @@ class PodcastRepository(
     private val playlistDao: PlaylistDao,
     private val playbackEventDao: PlaybackEventDao,
     val settingsStore: SettingsDataStore,
-    val downloadManager: EpisodeDownloadManager
+    val downloadManager: EpisodeDownloadManager,
+    val youTubeAudioResolver: YouTubeAudioResolver = YouTubeAudioResolver(okHttpClient)
 ) {
     private val appleSource = ApplePodcastsSource(okHttpClient)
     private val fyydSource = FyydSource(okHttpClient)
@@ -260,6 +262,9 @@ class PodcastRepository(
         authUsername: String = "",
         authPassword: String = ""
     ): Result<Podcast> = withContext(Dispatchers.IO) {
+        if (YouTubeAudioResolver.isYouTubeWatchUrl(rawUrlOrShare)) {
+            return@withContext importSingleYouTubeVideo(rawUrlOrShare)
+        }
         when (val resolved = urlResolver.resolve(rawUrlOrShare)) {
             is ResolvedFeed.DirectRss -> {
                 fetchAndStoreFeed(
@@ -283,6 +288,90 @@ class PodcastRepository(
                 )
             }
             is ResolvedFeed.Error -> Result.failure(IllegalStateException(resolved.message))
+        }
+    }
+
+    suspend fun importSingleYouTubeVideo(rawUrl: String): Result<Podcast> = withContext(Dispatchers.IO) {
+        val resolved = youTubeAudioResolver.resolveAudio(rawUrl).getOrElse {
+            return@withContext Result.failure(it)
+        }
+        val ytPodcastId = "youtube-singles-shelf"
+        val now = System.currentTimeMillis()
+        podcastDao.insertIgnore(
+            PodcastEntity(
+                id = ytPodcastId,
+                title = "YouTube Audio",
+                author = "Audio-Only Clips",
+                description = "Single YouTube videos imported to play and download as audio-only podcasts.",
+                feedUrl = "youtube://singles",
+                artworkUrl = resolved.artworkUrl,
+                websiteUrl = "https://www.youtube.com",
+                genre = "YouTube",
+                sourceId = SourceType.YOUTUBE_RSS.id,
+                externalId = "",
+                isSubscribed = true,
+                playbackSpeedOverride = null,
+                autoDownload = false,
+                skipIntroSeconds = 0,
+                skipOutroSeconds = 0,
+                fundingUrl = "",
+                authUsername = "",
+                authPassword = "",
+                lastUpdatedMs = now,
+                latestEpisodeDateMs = now
+            )
+        )
+        val epId = TimeUtils.stableId("$ytPodcastId::${resolved.videoId}")
+        val epEntity = EpisodeEntity(
+            id = epId,
+            podcastId = ytPodcastId,
+            guid = resolved.videoId,
+            title = resolved.title,
+            description = "${resolved.author}\n\n${resolved.description}".trim(),
+            audioUrl = resolved.watchUrl,
+            mimeType = resolved.mimeType,
+            publishedAtMs = now,
+            durationMs = resolved.durationMs,
+            positionMs = 0L,
+            isPlayed = false,
+            isSaved = false,
+            downloadStatus = DownloadStatus.NONE.name,
+            localPath = null,
+            fileSizeBytes = 0L,
+            downloadProgress = 0f,
+            chaptersUrl = null,
+            transcriptUrl = null,
+            transcriptType = null,
+            episodeNumber = null,
+            seasonNumber = null,
+            episodeArtworkUrl = resolved.artworkUrl.ifBlank { null },
+            linkUrl = resolved.watchUrl
+        )
+        episodeDao.insertNewEpisodes(listOf(epEntity))
+        podcastDao.updateRefreshTimestamps(ytPodcastId, now, now)
+        val stored = podcastDao.getById(ytPodcastId)?.toDomain()
+            ?: return@withContext Result.failure(IllegalStateException("Could not save YouTube Audio shelf"))
+        Result.success(stored)
+    }
+
+    /**
+     * Resolves a direct audio-only streaming URI for YouTube episodes (or returns episode unchanged for RSS/local).
+     */
+    suspend fun resolvePlayableAudioUri(episode: Episode): Result<String> = withContext(Dispatchers.IO) {
+        val local = episode.localPath?.takeIf {
+            it.startsWith("content://") || java.io.File(it).exists()
+        }
+        if (local != null) return@withContext Result.success(local)
+
+        if (!YouTubeAudioResolver.isYouTubeWatchUrl(episode.audioUrl)) {
+            return@withContext Result.success(episode.audioUrl)
+        }
+
+        youTubeAudioResolver.resolveAudio(episode.audioUrl).map { yt ->
+            if (yt.durationMs > 0L && episode.durationMs == 0L) {
+                episodeDao.updatePosition(episode.id, episode.positionMs, yt.durationMs)
+            }
+            yt.streamUrl
         }
     }
 
@@ -437,7 +526,9 @@ class PodcastRepository(
     }
 
     suspend fun refreshAllSubscriptions(triggerAutoDownload: Boolean = false): Int = coroutineScope {
-        val subs = podcastDao.getSubscribedOnce().filter { !it.feedUrl.startsWith("local://") }
+        val subs = podcastDao.getSubscribedOnce().filter {
+            !it.feedUrl.startsWith("local://") && !it.feedUrl.startsWith("youtube://")
+        }
         val settings = settingsStore.settingsFlow.first()
         var refreshed = 0
         subs.map { sub ->
@@ -678,6 +769,10 @@ class PodcastRepository(
     }
 
     suspend fun loadChapters(episode: Episode): List<Chapter> = withContext(Dispatchers.IO) {
+        if (YouTubeAudioResolver.isYouTubeWatchUrl(episode.audioUrl)) {
+            val ytChapters = youTubeAudioResolver.getCachedChapters(episode.audioUrl)
+            if (ytChapters.isNotEmpty()) return@withContext ytChapters
+        }
         if (!episode.chaptersUrl.isNullOrBlank()) {
             val remote = runCatching {
                 val req = Request.Builder().url(episode.chaptersUrl).build()

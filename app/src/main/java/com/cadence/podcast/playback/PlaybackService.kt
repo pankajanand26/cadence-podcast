@@ -92,11 +92,14 @@ class PlaybackService : MediaSessionService() {
                         if (settings.continuousQueuePlayback) {
                             val next = app.container.repository.popNextInQueue(finishedId)
                             if (next != null) {
-                                val nextItem = buildMediaItem(next)
-                                exoPlayer.setMediaItem(nextItem)
-                                exoPlayer.prepare()
-                                exoPlayer.seekTo(next.positionMs)
-                                exoPlayer.play()
+                                val nextUri = app.container.repository.resolvePlayableAudioUri(next).getOrNull()
+                                if (nextUri != null) {
+                                    val nextItem = buildMediaItem(next, overrideUri = nextUri)
+                                    exoPlayer.setMediaItem(nextItem)
+                                    exoPlayer.prepare()
+                                    exoPlayer.seekTo(next.positionMs)
+                                    exoPlayer.play()
+                                }
                             }
                         }
                     }
@@ -261,8 +264,11 @@ class PlaybackService : MediaSessionService() {
         @Volatile
         private var voiceBoostEnabled: Boolean = false
 
-        fun buildMediaItem(episode: com.cadence.podcast.data.model.Episode): MediaItem {
-            val uriString = episode.localPath?.takeIf {
+        fun buildMediaItem(
+            episode: com.cadence.podcast.data.model.Episode,
+            overrideUri: String? = null
+        ): MediaItem {
+            val uriString = overrideUri ?: episode.localPath?.takeIf {
                 it.startsWith("content://") || java.io.File(it).exists()
             } ?: episode.audioUrl
             val metadata = MediaMetadata.Builder()

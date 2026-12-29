@@ -1,0 +1,95 @@
+package com.cadence.podcast
+
+import com.cadence.podcast.data.sources.AudioStreamCandidate
+import com.cadence.podcast.data.sources.UrlAndShareResolver
+import com.cadence.podcast.data.sources.YouTubeAudioResolver
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class YouTubeAudioResolverTest {
+
+    @Test
+    fun extractsVideoIdFromAllCommonYouTubeVideoUrls() {
+        assertEquals("dQw4w9WgXcQ", YouTubeAudioResolver.extractVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", YouTubeAudioResolver.extractVideoId("https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=120s"))
+        assertEquals("dQw4w9WgXcQ", YouTubeAudioResolver.extractVideoId("https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RD123"))
+        assertEquals("dQw4w9WgXcQ", YouTubeAudioResolver.extractVideoId("https://youtu.be/dQw4w9WgXcQ?si=abcdef"))
+        assertEquals("dQw4w9WgXcQ", YouTubeAudioResolver.extractVideoId("https://www.youtube.com/shorts/dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", YouTubeAudioResolver.extractVideoId("https://www.youtube.com/live/dQw4w9WgXcQ?feature=share"))
+        assertEquals("dQw4w9WgXcQ", YouTubeAudioResolver.extractVideoId("https://www.youtube.com/embed/dQw4w9WgXcQ"))
+    }
+
+    @Test
+    fun rejectsChannelsPlaylistsFeedsAndNonYouTubeUrls() {
+        assertNull(YouTubeAudioResolver.extractVideoId("https://www.youtube.com/channel/UC29ju8bIPH5as8OGnQzwJyA"))
+        assertNull(YouTubeAudioResolver.extractVideoId("https://www.youtube.com/@lexfridman"))
+        assertNull(YouTubeAudioResolver.extractVideoId("https://www.youtube.com/playlist?list=PL1234567890abcdef"))
+        assertNull(YouTubeAudioResolver.extractVideoId("https://www.youtube.com/feeds/videos.xml?channel_id=UC123"))
+        assertNull(YouTubeAudioResolver.extractVideoId("https://feeds.transistor.fm/acquired"))
+        assertNull(YouTubeAudioResolver.extractVideoId("https://www.youtube.com/watch?v=short"))
+        assertNull(YouTubeAudioResolver.extractVideoId(""))
+        assertFalse(YouTubeAudioResolver.isYouTubeWatchUrl("https://cdn.example.com/episode.mp3"))
+        assertTrue(YouTubeAudioResolver.isYouTubeWatchUrl("https://youtu.be/abc123XYZ00"))
+    }
+
+    @Test
+    fun buildsCanonicalWatchUrl() {
+        assertEquals(
+            "https://www.youtube.com/watch?v=abc123XYZ00",
+            YouTubeAudioResolver.canonicalWatchUrl("abc123XYZ00")
+        )
+    }
+
+    @Test
+    fun pickBestAudioStreamPrefersPodcastFriendlyM4aThenFallback() {
+        val mixed = listOf(
+            AudioStreamCandidate("https://cdn/opus-160.webm", "audio/webm", 160, "webm", isM4a = false),
+            AudioStreamCandidate("https://cdn/m4a-64.m4a", "audio/mp4", 64, "m4a", isM4a = true),
+            AudioStreamCandidate("https://cdn/m4a-128.m4a", "audio/mp4", 128, "m4a", isM4a = true),
+            AudioStreamCandidate("https://cdn/m4a-320.m4a", "audio/mp4", 320, "m4a", isM4a = true)
+        )
+        val picked = YouTubeAudioResolver.pickBestAudioStream(mixed)
+        assertNotNull(picked)
+        assertEquals("https://cdn/m4a-128.m4a", picked!!.url)
+
+        val opusOnly = listOf(
+            AudioStreamCandidate("https://cdn/opus-50.webm", "audio/webm", 50, "webm", isM4a = false),
+            AudioStreamCandidate("https://cdn/opus-128.webm", "audio/webm", 128, "webm", isM4a = false)
+        )
+        assertEquals("https://cdn/opus-128.webm", YouTubeAudioResolver.pickBestAudioStream(opusOnly)!!.url)
+
+        val highBitrateOnly = listOf(
+            AudioStreamCandidate("https://cdn/m4a-256.m4a", "audio/mp4", 256, "m4a", isM4a = true),
+            AudioStreamCandidate("https://cdn/m4a-320.m4a", "audio/mp4", 320, "m4a", isM4a = true)
+        )
+        assertEquals("https://cdn/m4a-320.m4a", YouTubeAudioResolver.pickBestAudioStream(highBitrateOnly)!!.url)
+
+        assertNull(YouTubeAudioResolver.pickBestAudioStream(emptyList()))
+        assertNull(YouTubeAudioResolver.pickBestAudioStream(listOf(AudioStreamCandidate("", "audio/mp4", 128, "m4a", true))))
+    }
+
+    @Test
+    fun cacheFreshnessRespectsTtlAndClockSkew() {
+        val t0 = 1_000_000L
+        assertTrue(YouTubeAudioResolver.isCacheEntryFresh(t0, t0 + 10_000L))
+        assertFalse(YouTubeAudioResolver.isCacheEntryFresh(t0, t0 + YouTubeAudioResolver.CACHE_TTL_MS))
+        assertFalse(YouTubeAudioResolver.isCacheEntryFresh(t0, t0 - 1_000L))
+        assertFalse(YouTubeAudioResolver.isCacheEntryFresh(0L, t0))
+    }
+
+    @Test
+    fun channelAndPlaylistUrlsStillResolveToAtomRssFeeds() {
+        assertEquals(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UC29ju8bIPH5as8OGnQzwJyA",
+            UrlAndShareResolver.extractYouTubeRssUrl("https://www.youtube.com/channel/UC29ju8bIPH5as8OGnQzwJyA")
+        )
+        assertEquals(
+            "https://www.youtube.com/feeds/videos.xml?playlist_id=PL1234567890abcdef",
+            UrlAndShareResolver.extractYouTubeRssUrl("https://www.youtube.com/playlist?list=PL1234567890abcdef")
+        )
+    }
+}

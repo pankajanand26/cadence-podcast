@@ -4,6 +4,7 @@ import android.app.Application
 import com.cadence.podcast.data.local.CadenceDatabase
 import com.cadence.podcast.data.local.SettingsDataStore
 import com.cadence.podcast.data.repository.PodcastRepository
+import com.cadence.podcast.data.sources.YouTubeAudioResolver
 import com.cadence.podcast.playback.PlaybackController
 import com.cadence.podcast.work.EpisodeDownloadManager
 import com.cadence.podcast.work.FeedRefreshWorker
@@ -31,10 +32,12 @@ class AppContainer(application: Application) {
 
     val database: CadenceDatabase = CadenceDatabase.getInstance(application)
     val settingsStore: SettingsDataStore = SettingsDataStore(application)
+    val youTubeAudioResolver: YouTubeAudioResolver = YouTubeAudioResolver(okHttpClient)
     val downloadManager: EpisodeDownloadManager = EpisodeDownloadManager(
         context = application,
         client = okHttpClient,
-        episodeDao = database.episodeDao()
+        episodeDao = database.episodeDao(),
+        youTubeAudioResolver = youTubeAudioResolver
     )
     val repository: PodcastRepository = PodcastRepository(
         context = application,
@@ -47,7 +50,8 @@ class AppContainer(application: Application) {
         playlistDao = database.playlistDao(),
         playbackEventDao = database.playbackEventDao(),
         settingsStore = settingsStore,
-        downloadManager = downloadManager
+        downloadManager = downloadManager,
+        youTubeAudioResolver = youTubeAudioResolver
     )
     val playbackController: PlaybackController = PlaybackController(application, repository)
 }

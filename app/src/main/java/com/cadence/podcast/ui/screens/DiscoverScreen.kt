@@ -470,7 +470,7 @@ fun DiscoverScreen(
             ) {
                 Text("CONNECT SOURCE URL", style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold))
                 Spacer(modifier = Modifier.height(6.dp))
-                Text("RSS, Atom, YouTube, Apple, Spotify, or Pocket Casts link.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("RSS, Atom, YouTube video/channel/playlist (audio-only), Apple, Spotify, or Pocket Casts link.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(modifier = Modifier.height(14.dp))
                 OutlinedTextField(
                     value = url,

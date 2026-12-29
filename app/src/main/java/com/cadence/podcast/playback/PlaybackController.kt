@@ -100,6 +100,33 @@ class PlaybackController(
         scope.launch {
             connect()
             val mc = controller ?: return@launch
+            val isYouTube = com.cadence.podcast.data.sources.YouTubeAudioResolver.isYouTubeWatchUrl(episode.audioUrl)
+            if (isYouTube) {
+                _state.update {
+                    it.copy(
+                        currentEpisode = episode,
+                        isPlaying = false,
+                        isBuffering = true,
+                        positionMs = episode.positionMs,
+                        durationMs = episode.durationMs,
+                        chapters = emptyList(),
+                        transcriptCues = emptyList(),
+                        errorMessage = null
+                    )
+                }
+            }
+
+            val resolvedUri = repository.resolvePlayableAudioUri(episode).getOrElse { err ->
+                _state.update {
+                    it.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        errorMessage = err.message ?: "Unable to extract YouTube audio stream"
+                    )
+                }
+                return@launch
+            }
+
             val settings = repository.settingsStore.settingsFlow.first()
             val show = repository.getPodcastOnce(episode.podcastId)
             val speed = show?.playbackSpeedOverride ?: settings.defaultPlaybackSpeed
@@ -109,7 +136,7 @@ class PlaybackController(
                 else -> 0L
             }
 
-            val mediaItem = PlaybackService.buildMediaItem(episode)
+            val mediaItem = PlaybackService.buildMediaItem(episode, overrideUri = resolvedUri)
             mc.setMediaItem(mediaItem)
             mc.playbackParameters = PlaybackParameters(speed)
             sendCustomToggle(PlaybackService.CMD_SET_TRIM_SILENCE, settings.trimSilence)

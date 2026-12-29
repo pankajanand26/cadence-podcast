@@ -4,6 +4,7 @@ import android.content.Context
 import com.cadence.podcast.data.local.EpisodeDao
 import com.cadence.podcast.data.model.DownloadStatus
 import com.cadence.podcast.data.model.Episode
+import com.cadence.podcast.data.sources.YouTubeAudioResolver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -18,7 +19,8 @@ import java.util.concurrent.ConcurrentHashMap
 class EpisodeDownloadManager(
     private val context: Context,
     private val client: OkHttpClient,
-    private val episodeDao: EpisodeDao
+    private val episodeDao: EpisodeDao,
+    private val youTubeAudioResolver: YouTubeAudioResolver? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
@@ -34,13 +36,35 @@ class EpisodeDownloadManager(
 
         val job = scope.launch {
             episodeDao.updateDownloadState(episode.id, DownloadStatus.DOWNLOADING.name, 0f, null, episode.fileSizeBytes)
-            val ext = guessExtension(episode.audioUrl, episode.mimeType)
+
+            val resolvedAudio = if (YouTubeAudioResolver.isYouTubeWatchUrl(episode.audioUrl)) {
+                val resolver = youTubeAudioResolver
+                if (resolver == null) {
+                    episodeDao.updateDownloadState(episode.id, DownloadStatus.FAILED.name, 0f, null, episode.fileSizeBytes)
+                    activeJobs.remove(episode.id)
+                    return@launch
+                }
+                val result = resolver.resolveAudio(episode.audioUrl).getOrNull()
+                if (result == null) {
+                    episodeDao.updateDownloadState(episode.id, DownloadStatus.FAILED.name, 0f, null, episode.fileSizeBytes)
+                    activeJobs.remove(episode.id)
+                    return@launch
+                }
+                if (result.durationMs > 0L && episode.durationMs == 0L) {
+                    episodeDao.updatePosition(episode.id, episode.positionMs, result.durationMs)
+                }
+                result
+            } else null
+
+            val targetUrl = resolvedAudio?.streamUrl ?: episode.audioUrl
+            val targetMime = resolvedAudio?.mimeType ?: episode.mimeType
+            val ext = resolvedAudio?.fileSuffix ?: guessExtension(targetUrl, targetMime)
             val showDir = File(downloadRoot, episode.podcastId).apply { mkdirs() }
             val destFile = File(showDir, "${episode.id}.$ext")
             val tempFile = File(showDir, "${episode.id}.$ext.part")
 
             try {
-                val request = Request.Builder().url(episode.audioUrl).build()
+                val request = Request.Builder().url(targetUrl).build()
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         throw IllegalStateException("HTTP ${response.code}")
