@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - master
-      - main
-      - setup
   workflow_dispatch:
 
 permissions:
