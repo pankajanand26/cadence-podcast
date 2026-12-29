@@ -386,13 +386,18 @@ fun ListenScreen(
             itemsIndexed(orderedFeed, key = { _, ep -> ep.id }) { idx, ep ->
                 val isCurrent = playbackState.currentEpisode?.id == ep.id
                 val queueIndex = if (ep.id in queueIds) queue.indexOfFirst { it.id == ep.id } else -1
+                val isQueued = ep.id in queueIds
                 TimelineEpisodeRow(
                     index = idx,
                     episode = ep,
                     isCurrent = isCurrent,
                     isPlaying = isCurrent && playbackState.isPlaying,
                     onLoadClick = { onPlayEpisode(ep) },
-                    onOpenDetails = { sheetEpisode = ep }
+                    onOpenDetails = { sheetEpisode = ep },
+                    isQueued = isQueued,
+                    onQueueClick = {
+                        if (isQueued) onRemoveFromQueue(ep.id) else onQueueEpisode(ep)
+                    }
                 )
                 if (queueIndex >= 0) {
                     Row(

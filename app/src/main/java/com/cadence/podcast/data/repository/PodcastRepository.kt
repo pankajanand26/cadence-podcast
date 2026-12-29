@@ -34,6 +34,7 @@ import com.cadence.podcast.data.model.PlaybackEvent
 import com.cadence.podcast.data.model.Playlist
 import com.cadence.podcast.data.model.PlaylistWithEpisodes
 import com.cadence.podcast.data.model.Podcast
+import com.cadence.podcast.data.model.RepeatMode
 import com.cadence.podcast.data.model.SourceConfig
 import com.cadence.podcast.data.model.SourceType
 import com.cadence.podcast.data.model.TranscriptCue
@@ -650,6 +651,25 @@ class PodcastRepository(
         queueDao.remove(currentEpisodeId)
         val nextItem = queueDao.getQueueItemsOnce().firstOrNull() ?: return null
         return episodeDao.getByIdWithPodcast(nextItem.episodeId)?.toDomain()
+    }
+
+    suspend fun resolveNextInQueue(
+        finishedEpisodeId: String,
+        continuousQueuePlayback: Boolean,
+        repeatMode: RepeatMode
+    ): Episode? {
+        val queueIds = queueDao.getQueueItemsOnce().map { it.episodeId }
+        val decision = QueueOperations.resolveAutoAdvance(
+            queueIds = queueIds,
+            finishedEpisodeId = finishedEpisodeId,
+            continuousQueuePlayback = continuousQueuePlayback,
+            repeatMode = repeatMode
+        )
+        if (decision.removeFinishedFromQueue) {
+            queueDao.remove(finishedEpisodeId)
+        }
+        val nextId = decision.nextEpisodeId ?: return null
+        return episodeDao.getByIdWithPodcast(nextId)?.toDomain()
     }
 
     suspend fun createPlaylist(name: String, description: String = ""): Playlist? {

@@ -102,7 +102,9 @@ fun NowPlayingModal(
     onPlayQueueItem: (Episode) -> Unit,
     onRemoveQueueItem: (String) -> Unit,
     onOpenShow: (String) -> Unit,
-    onRetry: () -> Unit = {}
+    onRetry: () -> Unit = {},
+    onOpenQueue: () -> Unit = {},
+    onCycleRepeatMode: () -> Unit = {}
 ) {
     val episode = state.currentEpisode ?: return
     val palette = LocalCadencePalette.current
@@ -329,21 +331,33 @@ fun NowPlayingModal(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            // Quick Favourite & Playlist action bar
+            // Quick Queue (left) + Loop/Repeat + Favourite & Playlist bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 StudioKey(
-                    label = if (episode.isSaved) "★ FAVOURITED" else "☆ FAVOURITE",
-                    active = episode.isSaved,
+                    label = "QUEUE ${queue.size}",
+                    active = queue.isNotEmpty(),
                     modifier = Modifier.weight(1f),
+                    standalone = true
+                ) { onOpenQueue() }
+                StudioKey(
+                    label = state.repeatMode.shortLabel,
+                    active = state.repeatMode != com.cadence.podcast.data.model.RepeatMode.OFF,
+                    modifier = Modifier.weight(1f),
+                    standalone = true
+                ) { onCycleRepeatMode() }
+                StudioKey(
+                    label = if (episode.isSaved) "★ FAV" else "☆ FAV",
+                    active = episode.isSaved,
+                    modifier = Modifier.weight(0.85f),
                     standalone = true
                 ) { onToggleFavourite(episode) }
                 StudioKey(
-                    label = "+ PLAYLIST",
+                    label = "+ LIST",
                     active = false,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(0.85f),
                     standalone = true
                 ) { onAddToPlaylist(episode) }
             }

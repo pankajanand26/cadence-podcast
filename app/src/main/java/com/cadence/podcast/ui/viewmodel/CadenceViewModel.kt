@@ -498,6 +498,11 @@ class CadenceViewModel(
         }
     }
 
+    fun cycleRepeatMode() {
+        val next = playbackController.cycleRepeatMode()
+        showToast("Repeat: ${next.label}")
+    }
+
     fun moveQueueItem(from: Int, to: Int) {
         viewModelScope.launch { repository.moveQueueItem(from, to) }
     }

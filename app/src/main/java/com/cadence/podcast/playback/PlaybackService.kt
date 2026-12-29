@@ -91,19 +91,32 @@ class PlaybackService : MediaSessionService() {
                     val finishedId = exoPlayer.currentMediaItem?.mediaId ?: return
                     flushListeningDelta(completed = true, overrideEpisodeId = finishedId)
                     serviceScope.launch {
-                        app.container.repository.markPlayed(finishedId, true)
                         val settings = app.container.settingsStore.settingsFlow.first()
-                        if (settings.continuousQueuePlayback) {
-                            val next = app.container.repository.popNextInQueue(finishedId)
-                            if (next != null) {
-                                val nextUri = app.container.repository.resolvePlayableAudioUri(next).getOrNull()
-                                if (nextUri != null) {
-                                    val nextItem = buildMediaItem(next, overrideUri = nextUri)
-                                    exoPlayer.setMediaItem(nextItem)
-                                    exoPlayer.prepare()
-                                    exoPlayer.seekTo(next.positionMs)
-                                    exoPlayer.play()
-                                }
+                        val shouldMarkPlayed = settings.repeatMode != com.cadence.podcast.data.model.RepeatMode.REPEAT_ONE
+                        if (shouldMarkPlayed) {
+                            app.container.repository.markPlayed(finishedId, true)
+                        }
+                        if (settings.repeatMode == com.cadence.podcast.data.model.RepeatMode.REPEAT_ONE) {
+                            exoPlayer.seekTo(0L)
+                            exoPlayer.play()
+                            return@launch
+                        }
+                        val next = app.container.repository.resolveNextInQueue(
+                            finishedEpisodeId = finishedId,
+                            continuousQueuePlayback = settings.continuousQueuePlayback,
+                            repeatMode = settings.repeatMode
+                        )
+                        if (next != null) {
+                            val nextUri = app.container.repository.resolvePlayableAudioUri(next).getOrNull()
+                            if (nextUri != null) {
+                                val nextItem = buildMediaItem(next, overrideUri = nextUri)
+                                exoPlayer.setMediaItem(nextItem)
+                                exoPlayer.prepare()
+                                val startPos = if (settings.repeatMode == com.cadence.podcast.data.model.RepeatMode.REPEAT_ALL) 0L else next.positionMs
+                                exoPlayer.seekTo(startPos)
+                                exoPlayer.play()
+                                app.container.settingsStore.setLastEpisodeId(next.id)
+                                app.container.playbackController.syncCurrentEpisode(next, startPos)
                             }
                         }
                     }

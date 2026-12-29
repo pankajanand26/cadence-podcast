@@ -89,7 +89,8 @@ class PlaybackController(
             it.copy(
                 playbackSpeed = settings.defaultPlaybackSpeed,
                 trimSilence = settings.trimSilence,
-                voiceBoost = settings.voiceBoost
+                voiceBoost = settings.voiceBoost,
+                repeatMode = settings.repeatMode
             )
         }
         if (lastId != null && _state.value.currentEpisode == null) {
@@ -177,6 +178,7 @@ class PlaybackController(
                     playbackSpeed = speed,
                     trimSilence = settings.trimSilence,
                     voiceBoost = settings.voiceBoost,
+                    repeatMode = settings.repeatMode,
                     chapters = emptyList(),
                     transcriptCues = emptyList(),
                     errorMessage = null
@@ -184,6 +186,36 @@ class PlaybackController(
             }
             loadMetadataExtras(episode)
             startProgressTicker()
+        }
+    }
+
+    fun syncCurrentEpisode(episode: Episode, startPositionMs: Long) {
+        _state.update {
+            it.copy(
+                currentEpisode = episode,
+                isPlaying = true,
+                isBuffering = true,
+                positionMs = startPositionMs,
+                durationMs = episode.durationMs,
+                chapters = emptyList(),
+                transcriptCues = emptyList(),
+                errorMessage = null
+            )
+        }
+        loadMetadataExtras(episode)
+        startProgressTicker()
+    }
+
+    fun cycleRepeatMode(): com.cadence.podcast.data.model.RepeatMode {
+        val next = _state.value.repeatMode.next()
+        setRepeatMode(next)
+        return next
+    }
+
+    fun setRepeatMode(mode: com.cadence.podcast.data.model.RepeatMode) {
+        _state.update { it.copy(repeatMode = mode) }
+        scope.launch {
+            repository.settingsStore.update { it.copy(repeatMode = mode) }
         }
     }
 
@@ -225,8 +257,14 @@ class PlaybackController(
         val nextId = QueueOperations.nextAfter(
             queueIds = queue.map { it.id },
             currentEpisodeId = currentId,
-            fallbackOrderedIds = fallbackFeed.map { it.id }
+            fallbackOrderedIds = fallbackFeed.map { it.id },
+            repeatMode = _state.value.repeatMode
         ) ?: return false
+        if (nextId == currentId && _state.value.repeatMode == com.cadence.podcast.data.model.RepeatMode.REPEAT_ONE) {
+            seekTo(0L)
+            controller?.play()
+            return true
+        }
         val nextEp = queue.firstOrNull { it.id == nextId } ?: fallbackFeed.firstOrNull { it.id == nextId }
         if (nextEp != null) {
             playEpisode(nextEp)
@@ -244,7 +282,8 @@ class PlaybackController(
         val prevId = QueueOperations.previousBefore(
             historyStack = historyStack.toList(),
             currentEpisodeId = currentId,
-            orderedIds = orderedFeed.map { it.id }
+            orderedIds = orderedFeed.map { it.id },
+            repeatMode = _state.value.repeatMode
         )
         if (prevId != null && (posMs < 15_000L || !_state.value.isPlaying)) {
             while (historyStack.isNotEmpty()) {
