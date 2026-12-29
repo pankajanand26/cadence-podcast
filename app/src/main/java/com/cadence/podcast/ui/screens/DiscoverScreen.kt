@@ -84,7 +84,7 @@ fun DiscoverScreen(
     val palette = LocalCadencePalette.current
     var showAddUrlSheet by remember { mutableStateOf(false) }
     var sortOption by remember { mutableStateOf(DiscoverSortOption.DEFAULT) }
-    var sortAscending by remember { mutableStateOf(false) }
+    var sortAscending by remember { mutableStateOf(DiscoverSortOption.DEFAULT.defaultAscending) }
 
     val rawShows = if (state.query.isNotBlank()) state.searchResults else state.topCharts
 
@@ -99,7 +99,7 @@ fun DiscoverScreen(
 
     val displayedShows = remember(rawShows, sortOption, sortAscending, statsByKey) {
         DiscoverSortHelper.sort(
-            shows = rawShows,
+            shows = rawShows.distinctBy { DiscoverSortHelper.statsKey(it) },
             option = sortOption,
             statsByKey = statsByKey,
             ascending = sortAscending
@@ -107,6 +107,7 @@ fun DiscoverScreen(
     }
 
     val summarySubscribed = remember(statsByKey) { statsByKey.values.count { it.isSubscribed } }
+    val summaryTotalEpisodes = remember(statsByKey) { statsByKey.values.sumOf { it.episodeCount ?: 0 } }
     val summaryTotalMs = remember(statsByKey) { statsByKey.values.sumOf { it.listenedMs } }
     val summaryTotalPlays = remember(statsByKey) { statsByKey.values.sumOf { it.playCount } }
 
@@ -271,7 +272,7 @@ fun DiscoverScreen(
                                         sortAscending = !sortAscending
                                     } else {
                                         sortOption = opt
-                                        sortAscending = false
+                                        sortAscending = opt.defaultAscending
                                     }
                                 }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -314,13 +315,19 @@ fun DiscoverScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val epLabel = if (summaryTotalEpisodes > 0) " · $summaryTotalEpisodes EPS" else ""
                     Text(
-                        text = "${displayedShows.size} SHOWS · $summarySubscribed SUB",
-                        style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.volt)
+                        text = "${displayedShows.size} SHOWS$epLabel · $summarySubscribed SUB",
+                        style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.volt),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "${ListeningStatsCalculator.formatDurationReadable(summaryTotalMs)} · $summaryTotalPlays PLAYS",
-                        style = MonoStyle.copy(color = palette.deckInk)
+                        style = MonoStyle.copy(color = palette.deckInk),
+                        maxLines = 1
                     )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -348,7 +355,7 @@ fun DiscoverScreen(
             }
             itemsIndexed(
                 displayedShows,
-                key = { idx, it -> "${idx}_${it.sourceType.id}_${it.feedUrl}_${it.externalId}" }
+                key = { _, it -> DiscoverSortHelper.statsKey(it) }
             ) { idx, show ->
                 val stats = statsByKey[DiscoverSortHelper.statsKey(show)]
                 val isSub = stats?.isSubscribed == true

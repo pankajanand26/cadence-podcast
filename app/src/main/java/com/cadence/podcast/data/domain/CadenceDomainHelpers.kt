@@ -7,20 +7,23 @@ import com.cadence.podcast.data.model.PlaybackEvent
 import com.cadence.podcast.data.model.Podcast
 import com.cadence.podcast.data.model.ShowListeningStat
 import com.cadence.podcast.data.model.StatsPeriod
+import com.cadence.podcast.data.parser.TimeUtils
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.TextStyle
 import java.util.Locale
 
-enum class DiscoverSortOption(val label: String) {
-    DEFAULT("RANK"),
-    MOST_LISTENED("TIME"),
-    MOST_PLAYED("PLAYS"),
-    MOST_COMPLETED("DONE"),
-    EPISODES("EPISODES"),
-    SUBSCRIBED_FIRST("SUBSCRIBED"),
-    TITLE_AZ("A–Z")
+enum class DiscoverSortOption(val label: String, val defaultAscending: Boolean) {
+    DEFAULT("RANK", true),
+    EPISODES("EPISODES", false),
+    NEWEST("LATEST", false),
+    MOST_LISTENED("TIME", false),
+    MOST_PLAYED("PLAYS", false),
+    MOST_COMPLETED("DONE", false),
+    SUBSCRIBED_FIRST("SUBSCRIBED", false),
+    GENRE("GENRE", true),
+    TITLE_AZ("A–Z", true)
 }
 
 data class DiscoverPodcastStats(
@@ -57,6 +60,7 @@ object DiscoverSortHelper {
             val podcastEvents = matched?.let { eventsByPodcast[it.id].orEmpty() }.orEmpty()
             val localEpCount = matched?.let { episodeCountsByPodcastId[it.id] }?.takeIf { it > 0 }
             val dirEpCount = show.episodeCount?.takeIf { it > 0 }
+            val latestMs = maxOf(show.latestReleaseMs, matched?.latestEpisodeDateMs ?: 0L)
             statsKey(show) to DiscoverPodcastStats(
                 rank = show.rank?.takeIf { it > 0 },
                 episodeCount = dirEpCount ?: localEpCount,
@@ -65,7 +69,7 @@ object DiscoverSortHelper {
                 completedCount = podcastEvents.count { it.completed },
                 isSubscribed = matched != null,
                 matchedPodcastId = matched?.id,
-                latestEpisodeDateMs = matched?.latestEpisodeDateMs ?: 0L
+                latestEpisodeDateMs = latestMs
             )
         }
     }
@@ -74,16 +78,29 @@ object DiscoverSortHelper {
         shows: List<DiscoveredPodcast>,
         option: DiscoverSortOption,
         statsByKey: Map<String, DiscoverPodcastStats>,
-        ascending: Boolean = false
+        ascending: Boolean = option.defaultAscending
     ): List<DiscoveredPodcast> {
         val indexed = shows.withIndex().toList()
+        // Base comparators always represent the natural primary direction for each option
         val comparator: Comparator<IndexedValue<DiscoveredPodcast>> = when (option) {
+            // Default natural order: ascending (#01, #02, ...)
             DiscoverSortOption.DEFAULT -> Comparator { a, b ->
                 val ra = statsByKey[statsKey(a.value)]?.rank ?: Int.MAX_VALUE
                 val rb = statsByKey[statsKey(b.value)]?.rank ?: Int.MAX_VALUE
                 val byRank = ra.compareTo(rb)
                 if (byRank != 0) byRank else a.index.compareTo(b.index)
             }
+            // Default natural order: descending (highest first)
+            DiscoverSortOption.EPISODES -> compareByDescending<IndexedValue<DiscoveredPodcast>> {
+                statsByKey[statsKey(it.value)]?.episodeCount ?: -1
+            }.thenBy {
+                statsByKey[statsKey(it.value)]?.rank ?: Int.MAX_VALUE
+            }.thenBy { it.index }
+            DiscoverSortOption.NEWEST -> compareByDescending<IndexedValue<DiscoveredPodcast>> {
+                statsByKey[statsKey(it.value)]?.latestEpisodeDateMs ?: 0L
+            }.thenBy {
+                statsByKey[statsKey(it.value)]?.rank ?: Int.MAX_VALUE
+            }.thenBy { it.index }
             DiscoverSortOption.MOST_LISTENED -> compareByDescending<IndexedValue<DiscoveredPodcast>> {
                 statsByKey[statsKey(it.value)]?.listenedMs ?: 0L
             }.thenByDescending {
@@ -99,11 +116,6 @@ object DiscoverSortHelper {
             }.thenByDescending {
                 statsByKey[statsKey(it.value)]?.listenedMs ?: 0L
             }.thenBy { it.index }
-            DiscoverSortOption.EPISODES -> compareByDescending<IndexedValue<DiscoveredPodcast>> {
-                statsByKey[statsKey(it.value)]?.episodeCount ?: -1
-            }.thenBy {
-                statsByKey[statsKey(it.value)]?.rank ?: Int.MAX_VALUE
-            }.thenBy { it.index }
             DiscoverSortOption.SUBSCRIBED_FIRST -> compareByDescending<IndexedValue<DiscoveredPodcast>> {
                 if (statsByKey[statsKey(it.value)]?.isSubscribed == true) 1 else 0
             }.thenByDescending {
@@ -111,26 +123,29 @@ object DiscoverSortHelper {
             }.thenBy {
                 statsByKey[statsKey(it.value)]?.rank ?: Int.MAX_VALUE
             }.thenBy { it.index }
+            // Default natural order: ascending (A -> Z)
+            DiscoverSortOption.GENRE -> compareBy<IndexedValue<DiscoveredPodcast>> {
+                it.value.genre.lowercase(Locale.US)
+            }.thenBy {
+                it.value.title.lowercase(Locale.US)
+            }.thenBy { it.index }
             DiscoverSortOption.TITLE_AZ -> compareBy<IndexedValue<DiscoveredPodcast>> {
                 it.value.title.lowercase(Locale.US)
             }.thenBy { it.index }
         }
 
         val sorted = indexed.sortedWith(comparator).map { it.value }
-        return if (ascending && option != DiscoverSortOption.TITLE_AZ) {
-            sorted.reversed()
-        } else if (ascending && option == DiscoverSortOption.TITLE_AZ) {
-            // For A–Z, default (ascending = false) is A->Z; toggling flips to Z->A
-            sorted.reversed()
-        } else {
-            sorted
-        }
+        return if (ascending != option.defaultAscending) sorted.reversed() else sorted
     }
 
-    fun formatStatsSummary(stats: DiscoverPodcastStats): String {
+    fun formatStatsSummary(stats: DiscoverPodcastStats, nowMs: Long = System.currentTimeMillis()): String {
         val parts = mutableListOf<String>()
         stats.rank?.let { parts += "#${it.toString().padStart(2, '0')}" }
         stats.episodeCount?.let { parts += "$it EPS" }
+        if (stats.latestEpisodeDateMs > 0L) {
+            val rel = TimeUtils.formatRelativeDate(stats.latestEpisodeDateMs, nowMs)
+            if (rel.isNotBlank()) parts += rel.uppercase(Locale.US)
+        }
         if (stats.listenedMs > 0L) {
             parts += ListeningStatsCalculator.formatDurationReadable(stats.listenedMs)
         }
