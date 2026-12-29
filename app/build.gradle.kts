@@ -5,6 +5,24 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+val ciVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull()
+    ?: System.getenv("APP_VERSION_CODE")?.toIntOrNull()
+    ?: 1
+val ciVersionName = (project.findProperty("versionName") as? String)
+    ?.takeIf { it.isNotBlank() }
+    ?: System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() }
+    ?: "1.0.0"
+
+val ciKeystorePath = System.getenv("CADENCE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val ciKeystorePassword = System.getenv("CADENCE_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val ciKeyAlias = System.getenv("CADENCE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val ciKeyPassword = System.getenv("CADENCE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val hasPersistentSigning = ciKeystorePath != null &&
+    file(ciKeystorePath).exists() &&
+    ciKeystorePassword != null &&
+    ciKeyAlias != null &&
+    ciKeyPassword != null
+
 android {
     namespace = "com.cadence.podcast"
     compileSdk = 35
@@ -13,12 +31,23 @@ android {
         applicationId = "com.cadence.podcast"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = ciVersionCode
+        versionName = ciVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        if (hasPersistentSigning) {
+            getByName("debug") {
+                storeFile = file(ciKeystorePath!!)
+                storePassword = ciKeystorePassword
+                keyAlias = ciKeyAlias
+                keyPassword = ciKeyPassword
+            }
         }
     }
 
@@ -34,6 +63,7 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             isDebuggable = true
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
