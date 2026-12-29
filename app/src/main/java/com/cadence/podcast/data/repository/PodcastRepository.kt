@@ -286,53 +286,98 @@ class PodcastRepository(
         }
     }
 
-    suspend fun openOrPreviewDiscovered(discovered: DiscoveredPodcast): Result<Podcast> {
-        val existingByUrl = if (discovered.feedUrl.startsWith("http")) {
-            podcastDao.getByFeedUrl(discovered.feedUrl)
-        } else null
-        if (existingByUrl != null) {
-            if (existingByUrl.externalId.isBlank() && discovered.externalId.isNotBlank()) {
-                podcastDao.upsert(existingByUrl.copy(externalId = discovered.externalId.trim()))
-                return Result.success(existingByUrl.copy(externalId = discovered.externalId.trim()).toDomain())
+    suspend fun ensurePreviewRecord(discovered: DiscoveredPodcast): Result<Podcast> = withContext(Dispatchers.IO) {
+        try {
+            val existingByUrl = if (discovered.feedUrl.startsWith("http")) {
+                podcastDao.getByFeedUrl(discovered.feedUrl)
+            } else null
+            if (existingByUrl != null) {
+                val updated = if (existingByUrl.externalId.isBlank() && discovered.externalId.isNotBlank()) {
+                    existingByUrl.copy(externalId = discovered.externalId.trim()).also { podcastDao.upsert(it) }
+                } else existingByUrl
+                return@withContext Result.success(updated.toDomain())
             }
-            return Result.success(existingByUrl.toDomain())
-        }
 
-        val allSubs = podcastDao.getSubscribedOnce().map { it.toDomain() }
-        val matched = SubscriptionMatcher.findMatchingSubscription(discovered, allSubs)
-        if (matched != null) {
-            if (matched.externalId.isBlank() && discovered.externalId.isNotBlank()) {
-                podcastDao.upsert(matched.copy(externalId = discovered.externalId.trim()).toEntity())
-                return Result.success(matched.copy(externalId = discovered.externalId.trim()))
+            val allSubs = podcastDao.getSubscribedOnce().map { it.toDomain() }
+            val matched = SubscriptionMatcher.findMatchingSubscription(discovered, allSubs)
+            if (matched != null) {
+                val updated = if (matched.externalId.isBlank() && discovered.externalId.isNotBlank()) {
+                    matched.copy(externalId = discovered.externalId.trim()).also { podcastDao.upsert(it.toEntity()) }
+                } else matched
+                return@withContext Result.success(updated)
             }
-            return Result.success(matched)
+
+            val resolvedFeedUrl = if (discovered.feedUrl.startsWith("apple://id/")) {
+                val id = discovered.feedUrl.removePrefix("apple://id/")
+                appleSource.lookupFeedUrlById(id)?.feedUrl
+                    ?: return@withContext Result.failure(IllegalStateException("Unable to resolve feed for ${discovered.title}"))
+            } else discovered.feedUrl
+
+            val existingResolved = podcastDao.getByFeedUrl(resolvedFeedUrl)
+            if (existingResolved != null) {
+                return@withContext Result.success(existingResolved.toDomain())
+            }
+
+            val extId = discovered.externalId.trim().ifBlank {
+                SubscriptionMatcher.extractAppleChartId(discovered.feedUrl).orEmpty()
+            }
+            val placeholder = PodcastEntity(
+                id = TimeUtils.stableId(resolvedFeedUrl.lowercase().trim()),
+                title = discovered.title.ifBlank { "Untitled Podcast" },
+                author = discovered.author,
+                description = discovered.description,
+                feedUrl = resolvedFeedUrl,
+                artworkUrl = discovered.artworkUrl,
+                websiteUrl = discovered.websiteUrl,
+                genre = discovered.genre,
+                sourceId = discovered.sourceType.id,
+                externalId = extId,
+                isSubscribed = false,
+                playbackSpeedOverride = null,
+                autoDownload = false,
+                skipIntroSeconds = 0,
+                skipOutroSeconds = 0,
+                fundingUrl = "",
+                authUsername = "",
+                authPassword = "",
+                lastUpdatedMs = 0L,
+                latestEpisodeDateMs = discovered.latestReleaseMs
+            )
+            podcastDao.insertIgnore(placeholder)
+            val saved = podcastDao.getByFeedUrl(resolvedFeedUrl) ?: placeholder
+            Result.success(saved.toDomain())
+        } catch (e: Exception) {
+            Result.failure(e)
         }
-
-        val resolvedFeedUrl = if (discovered.feedUrl.startsWith("apple://id/")) {
-            val id = discovered.feedUrl.removePrefix("apple://id/")
-            appleSource.lookupFeedUrlById(id)?.feedUrl
-                ?: return Result.failure(IllegalStateException("Unable to resolve feed for ${discovered.title}"))
-        } else discovered.feedUrl
-
-        val extId = discovered.externalId.trim().ifBlank {
-            SubscriptionMatcher.extractAppleChartId(discovered.feedUrl).orEmpty()
-        }
-
-        return fetchAndStoreFeed(
-            feedUrl = resolvedFeedUrl,
-            sourceId = discovered.sourceType.id,
-            subscribe = false,
-            fallbackArtwork = discovered.artworkUrl,
-            externalId = extId
-        )
     }
 
-    suspend fun subscribeToDiscovered(discovered: DiscoveredPodcast): Result<Podcast> {
-        val preview = openOrPreviewDiscovered(discovered)
-        return preview.map { podcast ->
-            podcastDao.setSubscribed(podcast.id, true)
-            podcast.copy(isSubscribed = true)
+    suspend fun openOrPreviewDiscovered(discovered: DiscoveredPodcast): Result<Podcast> = withContext(Dispatchers.IO) {
+        val preview = ensurePreviewRecord(discovered).getOrElse { return@withContext Result.failure(it) }
+        val existingEpisodes = episodeDao.getLatestForPodcast(preview.id, 1)
+        if (existingEpisodes.isNotEmpty()) {
+            return@withContext Result.success(preview)
         }
+        val fetched = fetchAndStoreFeed(
+            feedUrl = preview.feedUrl,
+            sourceId = preview.sourceId,
+            subscribe = preview.isSubscribed,
+            fallbackArtwork = preview.artworkUrl,
+            externalId = preview.externalId
+        )
+        if (fetched.isSuccess) fetched else Result.success(preview)
+    }
+
+    suspend fun subscribeToDiscovered(discovered: DiscoveredPodcast): Result<Podcast> = withContext(Dispatchers.IO) {
+        val preview = ensurePreviewRecord(discovered).getOrElse { return@withContext Result.failure(it) }
+        podcastDao.setSubscribed(preview.id, true)
+        fetchAndStoreFeed(
+            feedUrl = preview.feedUrl,
+            sourceId = preview.sourceId,
+            subscribe = true,
+            fallbackArtwork = preview.artworkUrl,
+            externalId = preview.externalId
+        )
+        Result.success(preview.copy(isSubscribed = true))
     }
 
     suspend fun fetchAndStoreFeed(

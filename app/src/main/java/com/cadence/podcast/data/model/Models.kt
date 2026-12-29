@@ -278,7 +278,8 @@ data class DiscoveredPodcast(
     val externalId: String = "",
     val websiteUrl: String = "",
     val episodeCount: Int? = null,
-    val rank: Int? = null
+    val rank: Int? = null,
+    val latestReleaseMs: Long = 0L
 )
 
 data class CuratedPack(

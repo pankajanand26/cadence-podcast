@@ -162,6 +162,49 @@ class JsonSourcesParsingTest {
     }
 
     @Test
+    fun mergesAppleChartsWithBatchLookupDetails() {
+        val chartsJson = """
+            {
+              "feed": {
+                "results": [
+                  {
+                    "id": "1050462261",
+                    "name": "Acquired",
+                    "artistName": "Ben & David",
+                    "artworkUrl100": "https://is1-ssl.mzstatic.com/100x100bb.jpg",
+                    "genres": [{ "name": "Business" }]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val lookupJson = """
+            {
+              "results": [
+                {
+                  "collectionId": "1050462261",
+                  "collectionName": "Acquired",
+                  "artistName": "Ben & David",
+                  "feedUrl": "https://feeds.transistor.fm/acquired",
+                  "artworkUrl600": "https://is1-ssl.mzstatic.com/600x600bb.jpg",
+                  "primaryGenreName": "Business",
+                  "trackCount": 185,
+                  "releaseDate": "2026-12-20T12:00:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+        val charts = ApplePodcastsSource.parseChartResults(chartsJson)
+        val lookup = ApplePodcastsSource.parseSearchResults(lookupJson)
+        val merged = ApplePodcastsSource.mergeChartWithLookup(charts, lookup)
+        assertEquals(1, merged.size)
+        assertEquals("https://feeds.transistor.fm/acquired", merged[0].feedUrl)
+        assertEquals(185, merged[0].episodeCount)
+        assertTrue(merged[0].latestReleaseMs > 0L)
+        assertEquals(1, merged[0].rank)
+    }
+
+    @Test
     fun allJsonParsersHandleMalformedAndEmptyPayloadsGracefully() {
         val badInputs = listOf("", "{}", "{invalid json", """{"data":null}""", """{"results":null}""")
         badInputs.forEach { bad ->

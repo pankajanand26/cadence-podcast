@@ -133,7 +133,13 @@ fun CadenceApp(
     }
 
     LaunchedEffect(Unit) {
-        viewModel.toast.collect { msg -> snackbarHostState.showSnackbar(msg) }
+        var currentSnackbarJob: kotlinx.coroutines.Job? = null
+        viewModel.toast.collect { msg ->
+            currentSnackbarJob?.cancel()
+            currentSnackbarJob = launch {
+                snackbarHostState.showSnackbar(msg)
+            }
+        }
     }
 
     LaunchedEffect(incomingSharedUrl) {
@@ -332,10 +338,13 @@ fun CadenceApp(
                         val episodesFlow = remember(podcastId) { viewModel.observeEpisodesForPodcast(podcastId) }
                         val podcast by podcastFlow.collectAsState()
                         val episodes by episodesFlow.collectAsState()
+                        val refreshingIds by viewModel.refreshingPodcastIds.collectAsState()
 
                         PodcastDetailScreen(
                             podcast = podcast,
                             episodes = episodes,
+                            playbackEvents = playbackEvents,
+                            isLoadingEpisodes = podcastId in refreshingIds,
                             currentEpisodeId = playbackState.currentEpisode?.id,
                             isPlaying = playbackState.isPlaying,
                             onBack = { navController.popBackStack() },

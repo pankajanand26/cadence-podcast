@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -40,7 +41,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cadence.podcast.data.domain.ListeningStatsCalculator
 import com.cadence.podcast.data.model.Episode
+import com.cadence.podcast.data.model.PlaybackEvent
 import com.cadence.podcast.data.model.Podcast
 import com.cadence.podcast.ui.components.ArtworkImage
 import com.cadence.podcast.ui.components.TimelineEpisodeRow
@@ -52,6 +55,8 @@ import com.cadence.podcast.ui.theme.MonoStyle
 fun PodcastDetailScreen(
     podcast: Podcast?,
     episodes: List<Episode>,
+    playbackEvents: List<PlaybackEvent> = emptyList(),
+    isLoadingEpisodes: Boolean = false,
     currentEpisodeId: String?,
     isPlaying: Boolean,
     onBack: () -> Unit,
@@ -70,6 +75,14 @@ fun PodcastDetailScreen(
     val palette = LocalCadencePalette.current
     var showMenu by remember { mutableStateOf(false) }
     var sheetEpisode by remember { mutableStateOf<Episode?>(null) }
+
+    val showEvents = remember(podcast?.id, playbackEvents) {
+        val id = podcast?.id ?: return@remember emptyList()
+        playbackEvents.filter { it.podcastId == id }
+    }
+    val showListenedMs = remember(showEvents) { showEvents.sumOf { it.durationListenedMs.coerceAtLeast(0L) } }
+    val showPlayCount = showEvents.size
+    val showCompletedCount = remember(showEvents) { showEvents.count { it.completed } }
 
     LazyColumn(
         modifier = Modifier
@@ -144,7 +157,7 @@ fun PodcastDetailScreen(
                                 .padding(horizontal = 16.dp, vertical = 7.dp)
                         ) {
                             Text(
-                                text = if (podcast.isSubscribed) "FOLLOWING" else "+ FOLLOW",
+                                text = if (podcast.isSubscribed) "SUBSCRIBED" else "+ FOLLOW",
                                 style = MonoStyle.copy(
                                     fontWeight = FontWeight.Bold,
                                     color = if (podcast.isSubscribed) MaterialTheme.colorScheme.onBackground else palette.onVolt
@@ -153,21 +166,81 @@ fun PodcastDetailScreen(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.deckSurface)
+                        .border(1.dp, palette.deckRule, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${episodes.size} EPS · $showPlayCount PLAYS",
+                        style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.volt)
+                    )
+                    Text(
+                        text = "${ListeningStatsCalculator.formatDurationReadable(showListenedMs)} · $showCompletedCount DONE",
+                        style = MonoStyle.copy(color = palette.deckInk)
+                    )
+                }
+                Spacer(modifier = Modifier.height(18.dp))
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 1.dp, color = MaterialTheme.colorScheme.onBackground)
             }
         }
 
-        itemsIndexed(episodes, key = { _, ep -> ep.id }) { idx, ep ->
-            val isCurrent = currentEpisodeId == ep.id
-            TimelineEpisodeRow(
-                index = idx,
-                episode = ep,
-                isCurrent = isCurrent,
-                isPlaying = isCurrent && isPlaying,
-                onLoadClick = { onPlayEpisode(ep) },
-                onOpenDetails = { sheetEpisode = ep }
-            )
+        if (episodes.isEmpty() && isLoadingEpisodes) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                    Text(
+                        text = "SYNCING EPISODES…",
+                        style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    )
+                }
+            }
+        } else if (episodes.isEmpty() && podcast != null) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 40.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("No episodes loaded yet", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(palette.volt)
+                            .clickable { onRefresh(podcast) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Text("RETRY SYNC", style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt))
+                    }
+                }
+            }
+        } else {
+            itemsIndexed(episodes, key = { _, ep -> ep.id }) { idx, ep ->
+                val isCurrent = currentEpisodeId == ep.id
+                TimelineEpisodeRow(
+                    index = idx,
+                    episode = ep,
+                    isCurrent = isCurrent,
+                    isPlaying = isCurrent && isPlaying,
+                    onLoadClick = { onPlayEpisode(ep) },
+                    onOpenDetails = { sheetEpisode = ep }
+                )
+            }
         }
         item { Spacer(modifier = Modifier.height(144.dp)) }
     }

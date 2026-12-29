@@ -139,8 +139,15 @@ class CadenceViewModel(
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
-    private val _toast = MutableSharedFlow<String>()
+    private val _refreshingPodcastIds = MutableStateFlow<Set<String>>(emptySet())
+    val refreshingPodcastIds: StateFlow<Set<String>> = _refreshingPodcastIds.asStateFlow()
+
+    private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toast = _toast.asSharedFlow()
+
+    private fun showToast(message: String) {
+        _toast.tryEmit(message)
+    }
 
     private var searchJob: Job? = null
 
@@ -160,7 +167,7 @@ class CadenceViewModel(
             _isRefreshing.value = true
             val count = repository.refreshAllSubscriptions(triggerAutoDownload = false)
             _isRefreshing.value = false
-            _toast.emit(if (count > 0) "Refreshed $count shows" else "Up to date")
+            showToast(if (count > 0) "Refreshed $count shows" else "Up to date")
         }
     }
 
@@ -218,29 +225,46 @@ class CadenceViewModel(
 
     fun openDiscoveredPodcast(discovered: DiscoveredPodcast, onOpened: (String) -> Unit) {
         viewModelScope.launch {
-            _toast.emit("Loading ${discovered.title}…")
-            repository.openOrPreviewDiscovered(discovered)
-                .onSuccess { podcast -> onOpened(podcast.id) }
-                .onFailure { _toast.emit(it.message ?: "Unable to load feed") }
+            repository.ensurePreviewRecord(discovered)
+                .onSuccess { podcast ->
+                    onOpened(podcast.id)
+                    viewModelScope.launch {
+                        _refreshingPodcastIds.update { it + podcast.id }
+                        try {
+                            repository.fetchAndStoreFeed(
+                                feedUrl = podcast.feedUrl,
+                                sourceId = podcast.sourceId,
+                                subscribe = podcast.isSubscribed,
+                                fallbackArtwork = podcast.artworkUrl,
+                                externalId = podcast.externalId
+                            ).onFailure { err ->
+                                showToast(err.message ?: "Could not load episodes")
+                            }
+                        } finally {
+                            _refreshingPodcastIds.update { it - podcast.id }
+                        }
+                    }
+                }
+                .onFailure { showToast(it.message ?: "Unable to open podcast") }
         }
     }
 
     fun subscribeDiscovered(discovered: DiscoveredPodcast) {
         viewModelScope.launch {
             repository.subscribeToDiscovered(discovered)
-                .onSuccess { _toast.emit("Following ${it.title}") }
-                .onFailure { _toast.emit(it.message ?: "Could not follow podcast") }
+                .onSuccess { showToast("Following ${it.title}") }
+                .onFailure { showToast(it.message ?: "Could not follow podcast") }
         }
     }
 
     fun subscribePack(pack: CuratedPack) {
         viewModelScope.launch {
-            _toast.emit("Following ${pack.title}…")
+            showToast("Following ${pack.title}…")
             var added = 0
             pack.podcasts.forEach { show ->
                 if (repository.subscribeToDiscovered(show).isSuccess) added++
             }
-            _toast.emit("Added $added shows from ${pack.title}")
+            showToast("Added $added shows from ${pack.title}")
         }
     }
 
@@ -251,14 +275,14 @@ class CadenceViewModel(
         onOpened: (String) -> Unit
     ) {
         viewModelScope.launch {
-            _toast.emit("Resolving source…")
+            showToast("Resolving source…")
             repository.resolveAndPreviewPodcast(rawUrl, username, password)
                 .onSuccess { podcast ->
                     repository.setSubscribed(podcast.id, true)
-                    _toast.emit("Added ${podcast.title}")
+                    showToast("Added ${podcast.title}")
                     onOpened(podcast.id)
                 }
-                .onFailure { _toast.emit(it.message ?: "Failed to add URL") }
+                .onFailure { showToast(it.message ?: "Failed to add URL") }
         }
     }
 
@@ -300,9 +324,14 @@ class CadenceViewModel(
 
     fun refreshSinglePodcast(podcast: Podcast) {
         viewModelScope.launch {
-            repository.fetchAndStoreFeed(podcast.feedUrl, podcast.sourceId, podcast.isSubscribed)
-                .onSuccess { _toast.emit("Refreshed ${it.title}") }
-                .onFailure { _toast.emit(it.message ?: "Refresh failed") }
+            _refreshingPodcastIds.update { it + podcast.id }
+            try {
+                repository.fetchAndStoreFeed(podcast.feedUrl, podcast.sourceId, podcast.isSubscribed)
+                    .onSuccess { showToast("Refreshed ${it.title}") }
+                    .onFailure { showToast(it.message ?: "Refresh failed") }
+            } finally {
+                _refreshingPodcastIds.update { it - podcast.id }
+            }
         }
     }
 
@@ -310,7 +339,7 @@ class CadenceViewModel(
         viewModelScope.launch {
             val next = !podcast.isSubscribed
             repository.setSubscribed(podcast.id, next)
-            _toast.emit(if (next) "Following ${podcast.title}" else "Unfollowed ${podcast.title}")
+            showToast(if (next) "Following ${podcast.title}" else "Unfollowed ${podcast.title}")
         }
     }
 
@@ -336,7 +365,7 @@ class CadenceViewModel(
         val queued = queueEpisodes.value
         val fallback = inboxEpisodes.value
         if (!playbackController.playNext(queued, fallback)) {
-            viewModelScope.launch { _toast.emit("No next episode in queue") }
+            viewModelScope.launch { showToast("No next episode in queue") }
         }
     }
 
@@ -344,7 +373,7 @@ class CadenceViewModel(
         val queuedIds = queueEpisodes.value.map { it.id }.toSet()
         val ordered = queueEpisodes.value + inboxEpisodes.value.filterNot { it.id in queuedIds }
         if (!playbackController.playPrevious(ordered)) {
-            viewModelScope.launch { _toast.emit("No previous episode") }
+            viewModelScope.launch { showToast("No previous episode") }
         }
     }
 
@@ -353,12 +382,12 @@ class CadenceViewModel(
             when (episode.downloadStatus) {
                 DownloadStatus.DOWNLOADED -> {
                     repository.downloadManager.deleteDownload(episode.id)
-                    _toast.emit("Download removed")
+                    showToast("Download removed")
                 }
                 DownloadStatus.DOWNLOADING -> repository.downloadManager.cancelDownload(episode.id)
                 else -> {
                     repository.downloadManager.enqueueDownload(episode)
-                    _toast.emit("Downloading episode…")
+                    showToast("Downloading episode…")
                 }
             }
         }
@@ -367,7 +396,7 @@ class CadenceViewModel(
     fun addToQueue(episodeId: String, playNext: Boolean = false) {
         viewModelScope.launch {
             repository.addToQueue(episodeId, playNext)
-            _toast.emit(if (playNext) "Playing next" else "Added to Up Next")
+            showToast(if (playNext) "Playing next" else "Added to Up Next")
         }
     }
 
@@ -378,7 +407,7 @@ class CadenceViewModel(
     fun clearQueue() {
         viewModelScope.launch {
             repository.clearQueue()
-            _toast.emit("Queue cleared")
+            showToast("Queue cleared")
         }
     }
 
@@ -390,10 +419,10 @@ class CadenceViewModel(
         viewModelScope.launch {
             val created = repository.createPlaylist(name, description)
             if (created != null) {
-                _toast.emit("Created \"${created.name}\"")
+                showToast("Created \"${created.name}\"")
                 onCreated?.invoke(created)
             } else {
-                _toast.emit("Enter a playlist name")
+                showToast("Enter a playlist name")
             }
         }
     }
@@ -401,9 +430,9 @@ class CadenceViewModel(
     fun renamePlaylist(playlistId: String, name: String, description: String = "") {
         viewModelScope.launch {
             if (repository.renamePlaylist(playlistId, name, description)) {
-                _toast.emit("Playlist updated")
+                showToast("Playlist updated")
             } else {
-                _toast.emit("Enter a valid playlist name")
+                showToast("Enter a valid playlist name")
             }
         }
     }
@@ -411,7 +440,7 @@ class CadenceViewModel(
     fun deletePlaylist(playlistId: String) {
         viewModelScope.launch {
             repository.deletePlaylist(playlistId)
-            _toast.emit("Playlist deleted")
+            showToast("Playlist deleted")
         }
     }
 
@@ -419,10 +448,10 @@ class CadenceViewModel(
         viewModelScope.launch {
             if (currentlyInPlaylist) {
                 repository.removeEpisodeFromPlaylist(playlistId, episodeId)
-                _toast.emit("Removed from playlist")
+                showToast("Removed from playlist")
             } else {
                 repository.addEpisodeToPlaylist(playlistId, episodeId)
-                _toast.emit("Added to playlist")
+                showToast("Added to playlist")
             }
         }
     }
@@ -430,14 +459,14 @@ class CadenceViewModel(
     fun addEpisodeToPlaylist(playlistId: String, episodeId: String) {
         viewModelScope.launch {
             repository.addEpisodeToPlaylist(playlistId, episodeId)
-            _toast.emit("Added to playlist")
+            showToast("Added to playlist")
         }
     }
 
     fun removeEpisodeFromPlaylist(playlistId: String, episodeId: String) {
         viewModelScope.launch {
             repository.removeEpisodeFromPlaylist(playlistId, episodeId)
-            _toast.emit("Removed from playlist")
+            showToast("Removed from playlist")
         }
     }
 
@@ -451,9 +480,9 @@ class CadenceViewModel(
         viewModelScope.launch {
             val eps = repository.queuePlaylist(playlistId, replace = replace)
             if (eps.isEmpty()) {
-                _toast.emit("Playlist is empty")
+                showToast("Playlist is empty")
             } else {
-                _toast.emit(if (replace) "Queue replaced (${eps.size})" else "Queued ${eps.size} episodes")
+                showToast(if (replace) "Queue replaced (${eps.size})" else "Queued ${eps.size} episodes")
             }
         }
     }
@@ -462,10 +491,10 @@ class CadenceViewModel(
         viewModelScope.launch {
             val eps = repository.queuePlaylist(playlistId, replace = true)
             if (eps.isEmpty()) {
-                _toast.emit("Playlist is empty")
+                showToast("Playlist is empty")
             } else {
                 playbackController.playEpisode(eps.first())
-                _toast.emit("Playing playlist (${eps.size})")
+                showToast("Playing playlist (${eps.size})")
             }
         }
     }
@@ -474,9 +503,9 @@ class CadenceViewModel(
         viewModelScope.launch {
             val eps = repository.queueFavourites(replace = replace)
             if (eps.isEmpty()) {
-                _toast.emit("No favourites yet")
+                showToast("No favourites yet")
             } else {
-                _toast.emit(if (replace) "Queue set to favourites (${eps.size})" else "Queued ${eps.size} favourites")
+                showToast(if (replace) "Queue set to favourites (${eps.size})" else "Queued ${eps.size} favourites")
             }
         }
     }
@@ -485,10 +514,10 @@ class CadenceViewModel(
         viewModelScope.launch {
             val eps = repository.queueFavourites(replace = true)
             if (eps.isEmpty()) {
-                _toast.emit("No favourites yet")
+                showToast("No favourites yet")
             } else {
                 playbackController.playEpisode(eps.first())
-                _toast.emit("Playing favourites (${eps.size})")
+                showToast("Playing favourites (${eps.size})")
             }
         }
     }
@@ -500,7 +529,7 @@ class CadenceViewModel(
     fun clearPlaybackStats() {
         viewModelScope.launch {
             repository.clearPlaybackStats()
-            _toast.emit("Listening stats cleared")
+            showToast("Listening stats cleared")
         }
     }
 
@@ -512,7 +541,7 @@ class CadenceViewModel(
         viewModelScope.launch {
             val next = !episode.isSaved
             repository.toggleSaved(episode.id, next)
-            _toast.emit(if (next) "Added to Favourites" else "Removed from Favourites")
+            showToast(if (next) "Added to Favourites" else "Removed from Favourites")
         }
     }
 
@@ -521,7 +550,7 @@ class CadenceViewModel(
         val ep = state.currentEpisode ?: return
         viewModelScope.launch {
             repository.addBookmark(ep.id, state.positionMs, note)
-            _toast.emit("Bookmark saved")
+            showToast("Bookmark saved")
         }
     }
 
@@ -532,7 +561,7 @@ class CadenceViewModel(
     fun saveSourceConfig(config: SourceConfig) {
         viewModelScope.launch {
             repository.saveSourceConfig(config)
-            _toast.emit("${config.type.displayName} updated")
+            showToast("${config.type.displayName} updated")
             if (config.type == SourceType.APPLE_PODCASTS) refreshTopCharts()
         }
     }
@@ -543,10 +572,10 @@ class CadenceViewModel(
 
     fun syncGPodder() {
         viewModelScope.launch {
-            _toast.emit("Syncing subscriptions…")
+            showToast("Syncing subscriptions…")
             repository.syncWithGPodder()
-                .onSuccess { _toast.emit(it) }
-                .onFailure { _toast.emit(it.message ?: "Sync failed") }
+                .onSuccess { showToast(it) }
+                .onFailure { showToast(it.message ?: "Sync failed") }
         }
     }
 
@@ -554,10 +583,10 @@ class CadenceViewModel(
         viewModelScope.launch {
             runCatching { repository.importOpml(xml) }
                 .onSuccess { count ->
-                    _toast.emit("Imported $count subscriptions. Refreshing feeds…")
+                    showToast("Imported $count subscriptions. Refreshing feeds…")
                     repository.refreshAllSubscriptions(false)
                 }
-                .onFailure { _toast.emit("Invalid OPML file") }
+                .onFailure { showToast("Invalid OPML file") }
         }
     }
 
@@ -566,22 +595,22 @@ class CadenceViewModel(
     fun importLocalAudio(uri: Uri) {
         viewModelScope.launch {
             repository.importLocalAudio(uri)
-                .onSuccess { _toast.emit("Added \"${it.title}\" to Local Audio") }
-                .onFailure { _toast.emit(it.message ?: "Import failed") }
+                .onSuccess { showToast("Added \"${it.title}\" to Local Audio") }
+                .onFailure { showToast(it.message ?: "Import failed") }
         }
     }
 
     fun deleteAllDownloads() {
         viewModelScope.launch {
             repository.downloadManager.deleteAllDownloads()
-            _toast.emit("Cleared downloaded episodes")
+            showToast("Cleared downloaded episodes")
         }
     }
 
     fun cleanupPlayedDownloads() {
         viewModelScope.launch {
             repository.downloadManager.cleanupPlayedDownloads()
-            _toast.emit("Cleaned up played downloads")
+            showToast("Cleaned up played downloads")
         }
     }
 
