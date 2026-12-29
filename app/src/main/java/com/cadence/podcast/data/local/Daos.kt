@@ -177,7 +177,15 @@ interface EpisodeDao {
 
     @Query("SELECT * FROM episodes WHERE podcastId = :podcastId ORDER BY publishedAtMs DESC LIMIT :limit")
     suspend fun getLatestForPodcast(podcastId: String, limit: Int): List<EpisodeEntity>
+
+    @Query("SELECT podcastId, COUNT(*) AS episodeCount FROM episodes GROUP BY podcastId")
+    fun observeEpisodeCountsByPodcast(): Flow<List<PodcastEpisodeCountRow>>
 }
+
+data class PodcastEpisodeCountRow(
+    val podcastId: String,
+    val episodeCount: Int
+)
 
 @Dao
 interface QueueDao {

@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -119,7 +121,8 @@ fun NowPlayingModal(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 22.dp),
+                .systemBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Row(
@@ -173,7 +176,7 @@ fun NowPlayingModal(
                 title = episode.podcastTitle,
                 isPlaying = state.isPlaying,
                 modifier = Modifier
-                    .fillMaxWidth(0.76f)
+                    .fillMaxWidth(0.68f)
                     .aspectRatio(1f)
             )
 
@@ -301,12 +304,14 @@ fun NowPlayingModal(
                 StudioKey(
                     label = if (episode.isSaved) "★ FAVOURITED" else "☆ FAVOURITE",
                     active = episode.isSaved,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    standalone = true
                 ) { onToggleFavourite(episode) }
                 StudioKey(
                     label = "+ PLAYLIST",
                     active = false,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    standalone = true
                 ) { onAddToPlaylist(episode) }
             }
 
@@ -336,7 +341,7 @@ fun NowPlayingModal(
 
     if (showAudioSheet) {
         ModalBottomSheet(onDismissRequest = { showAudioSheet = false }, sheetState = rememberModalBottomSheetState()) {
-            Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp)) {
+            Column(modifier = Modifier.navigationBarsPadding().padding(horizontal = 24.dp, vertical = 10.dp)) {
                 Text("AUDIO & SPEED", style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.signalRed))
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -372,7 +377,7 @@ fun NowPlayingModal(
 
     if (showSleepSheet) {
         ModalBottomSheet(onDismissRequest = { showSleepSheet = false }, sheetState = rememberModalBottomSheetState()) {
-            Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp)) {
+            Column(modifier = Modifier.navigationBarsPadding().padding(horizontal = 24.dp, vertical = 10.dp)) {
                 Text("SLEEP TIMER", style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.signalRed))
                 Spacer(modifier = Modifier.height(8.dp))
                 SleepTimerOption.entries.forEach { opt ->
@@ -396,7 +401,7 @@ fun NowPlayingModal(
     if (showBookmarkSheet) {
         var note by remember { mutableStateOf("") }
         ModalBottomSheet(onDismissRequest = { showBookmarkSheet = false }, sheetState = rememberModalBottomSheetState()) {
-            Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp)) {
+            Column(modifier = Modifier.navigationBarsPadding().padding(horizontal = 24.dp, vertical = 10.dp)) {
                 Text("BOOKMARK · ${TimeUtils.formatDuration(state.positionMs)}", style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.signalRed))
                 Spacer(modifier = Modifier.height(12.dp))
                 OutlinedTextField(value = note, onValueChange = { note = it }, placeholder = { Text("Short note…") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(6.dp))
@@ -415,7 +420,7 @@ fun NowPlayingModal(
     if (showDetailsSheet) {
         var tab by remember { mutableStateOf(DetailsPaneTab.NOTES) }
         ModalBottomSheet(onDismissRequest = { showDetailsSheet = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DetailsPaneTab.entries.forEach { t ->
                         val active = tab == t
@@ -478,13 +483,25 @@ private fun StudioKey(
     label: String,
     active: Boolean,
     modifier: Modifier = Modifier,
+    standalone: Boolean = false,
     onClick: () -> Unit
 ) {
     val palette = LocalCadencePalette.current
+    val bg = when {
+        active -> palette.volt
+        standalone -> palette.keySurface
+        else -> MaterialTheme.colorScheme.surface
+    }
+    val borderColor = when {
+        active -> palette.onVolt
+        standalone -> palette.hairline
+        else -> palette.hairline.copy(alpha = 0.45f)
+    }
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(if (active) palette.volt else MaterialTheme.colorScheme.surface)
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .border(1.dp, borderColor, RoundedCornerShape(6.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center

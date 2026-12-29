@@ -131,6 +131,11 @@ class PodcastRepository(
     val playbackEventsFlow: Flow<List<PlaybackEvent>> =
         playbackEventDao.observeAll().map { list -> list.map { it.toDomain() } }
 
+    val episodeCountsByPodcastFlow: Flow<Map<String, Int>> =
+        episodeDao.observeEpisodeCountsByPodcast().map { rows ->
+            rows.associate { it.podcastId to it.episodeCount }
+        }
+
     val sourceConfigsFlow: Flow<List<SourceConfig>> =
         sourceConfigDao.observeAll().map { stored ->
             val byId = stored.associateBy { it.sourceId }

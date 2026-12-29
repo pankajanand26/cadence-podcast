@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -181,6 +182,7 @@ fun PodcastDetailScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 24.dp, vertical = 10.dp)
             ) {
                 Text(ep.podcastTitle.uppercase(), style = MonoStyle.copy(color = palette.signalRed))
@@ -207,7 +209,7 @@ fun PodcastDetailScreen(
 
     if (showMenu && podcast != null) {
         ModalBottomSheet(onDismissRequest = { showMenu = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 10.dp)) {
                 Text(podcast.title, style = MaterialTheme.typography.titleLarge)
                 if (podcast.description.isNotBlank()) {
                     Spacer(modifier = Modifier.height(6.dp))

@@ -97,8 +97,14 @@ class CadenceViewModel(
     private val _selectedStatsPeriod = MutableStateFlow(StatsPeriod.DAYS_7)
     val selectedStatsPeriod: StateFlow<StatsPeriod> = _selectedStatsPeriod.asStateFlow()
 
+    val playbackEvents: StateFlow<List<com.cadence.podcast.data.model.PlaybackEvent>> =
+        repository.playbackEventsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val episodeCountsByPodcast: StateFlow<Map<String, Int>> =
+        repository.episodeCountsByPodcastFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
     val listeningStats: StateFlow<ListeningStats> = combine(
-        repository.playbackEventsFlow,
+        playbackEvents,
         _selectedStatsPeriod
     ) { events, period ->
         ListeningStatsCalculator.calculate(events, period)

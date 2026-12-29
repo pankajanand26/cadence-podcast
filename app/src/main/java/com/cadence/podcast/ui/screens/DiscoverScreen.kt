@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,8 +50,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.cadence.podcast.data.domain.SubscriptionMatcher
+import com.cadence.podcast.data.domain.DiscoverSortHelper
+import com.cadence.podcast.data.domain.DiscoverSortOption
+import com.cadence.podcast.data.domain.ListeningStatsCalculator
 import com.cadence.podcast.data.model.DiscoveredPodcast
+import com.cadence.podcast.data.model.PlaybackEvent
 import com.cadence.podcast.data.model.Podcast
 import com.cadence.podcast.ui.components.ArtworkImage
 import com.cadence.podcast.ui.theme.LocalCadencePalette
@@ -61,13 +65,16 @@ private val RadioBands = listOf("TECH", "NEWS", "BUSINESS", "DESIGN", "HISTORY",
 
 /**
  * Tactile Radio Tuner Search ("FIND"):
- * Oversized hairline input + bold one-tap frequency/genre preset keys + live multi-directory results.
+ * Oversized hairline input + radio band presets + sort bar (by stats & attributes) +
+ * per-podcast listening/directory stats + unambiguous Electric Volt SUBSCRIBED badges.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiscoverScreen(
     state: DiscoverUiState,
     subscribedPodcasts: List<Podcast>,
+    playbackEvents: List<PlaybackEvent>,
+    episodeCountsByPodcast: Map<String, Int>,
     onQueryChange: (String) -> Unit,
     onOpenPodcast: (DiscoveredPodcast) -> Unit,
     onSubscribe: (DiscoveredPodcast) -> Unit,
@@ -76,8 +83,32 @@ fun DiscoverScreen(
 ) {
     val palette = LocalCadencePalette.current
     var showAddUrlSheet by remember { mutableStateOf(false) }
+    var sortOption by remember { mutableStateOf(DiscoverSortOption.DEFAULT) }
+    var sortAscending by remember { mutableStateOf(false) }
 
-    val displayedShows = if (state.query.isNotBlank()) state.searchResults else state.topCharts
+    val rawShows = if (state.query.isNotBlank()) state.searchResults else state.topCharts
+
+    val statsByKey = remember(rawShows, subscribedPodcasts, playbackEvents, episodeCountsByPodcast) {
+        DiscoverSortHelper.buildStatsMap(
+            shows = rawShows,
+            subscribedPodcasts = subscribedPodcasts,
+            playbackEvents = playbackEvents,
+            episodeCountsByPodcastId = episodeCountsByPodcast
+        )
+    }
+
+    val displayedShows = remember(rawShows, sortOption, sortAscending, statsByKey) {
+        DiscoverSortHelper.sort(
+            shows = rawShows,
+            option = sortOption,
+            statsByKey = statsByKey,
+            ascending = sortAscending
+        )
+    }
+
+    val summarySubscribed = remember(statsByKey) { statsByKey.values.count { it.isSubscribed } }
+    val summaryTotalMs = remember(statsByKey) { statsByKey.values.sumOf { it.listenedMs } }
+    val summaryTotalPlays = remember(statsByKey) { statsByKey.values.sumOf { it.playCount } }
 
     LazyColumn(
         modifier = Modifier
@@ -179,7 +210,83 @@ fun DiscoverScreen(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+
+        // Sort strip based on stats & podcast attributes
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "SORT BY",
+                        style = MonoStyle.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    )
+                    Text(
+                        text = if (sortAscending) "↑ ASC" else "↓ DESC",
+                        style = MonoStyle.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = palette.signalRed
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .border(1.dp, palette.hairline, RoundedCornerShape(4.dp))
+                            .clickable { sortAscending = !sortAscending }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DiscoverSortOption.entries.forEach { opt ->
+                        val active = sortOption == opt
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (active) MaterialTheme.colorScheme.onBackground else palette.keySurface)
+                                .border(
+                                    1.dp,
+                                    if (active) MaterialTheme.colorScheme.onBackground else palette.hairline,
+                                    RoundedCornerShape(4.dp)
+                                )
+                                .clickable {
+                                    if (sortOption == opt) {
+                                        sortAscending = !sortAscending
+                                    } else {
+                                        sortOption = opt
+                                        sortAscending = false
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = opt.label,
+                                style = MonoStyle.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (active) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (state.isSearching) {
@@ -195,10 +302,33 @@ fun DiscoverScreen(
             }
         } else {
             item {
+                // Compact aggregate telemetry bar for the current Find list
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.deckSurface)
+                        .border(1.dp, palette.deckRule, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${displayedShows.size} SHOWS · $summarySubscribed SUB",
+                        style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.volt)
+                    )
+                    Text(
+                        text = "${ListeningStatsCalculator.formatDurationReadable(summaryTotalMs)} · $summaryTotalPlays PLAYS",
+                        style = MonoStyle.copy(color = palette.deckInk)
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
@@ -206,8 +336,8 @@ fun DiscoverScreen(
                         style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     )
                     Text(
-                        text = "${displayedShows.size}",
-                        style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        text = "${sortOption.label} ${if (sortAscending) "↑" else "↓"}",
+                        style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold)
                     )
                 }
                 HorizontalDivider(
@@ -216,9 +346,14 @@ fun DiscoverScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
             }
-            itemsIndexed(displayedShows, key = { idx, it -> "${idx}_${it.sourceType.id}_${it.feedUrl}" }) { idx, show ->
-                val isSub = remember(show, subscribedPodcasts) {
-                    SubscriptionMatcher.isSubscribed(show, subscribedPodcasts)
+            itemsIndexed(
+                displayedShows,
+                key = { idx, it -> "${idx}_${it.sourceType.id}_${it.feedUrl}_${it.externalId}" }
+            ) { idx, show ->
+                val stats = statsByKey[DiscoverSortHelper.statsKey(show)]
+                val isSub = stats?.isSubscribed == true
+                val statsSummary = remember(stats) {
+                    if (stats != null) DiscoverSortHelper.formatStatsSummary(stats) else ""
                 }
                 Column(
                     modifier = Modifier
@@ -258,6 +393,18 @@ fun DiscoverScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (statsSummary.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = statsSummary,
+                                    style = MonoStyle.copy(
+                                        fontWeight = if (stats?.hasListeningHistory == true) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (stats?.hasListeningHistory == true) palette.signalRed else MaterialTheme.colorScheme.onBackground
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Row(
@@ -311,6 +458,7 @@ fun DiscoverScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 24.dp, vertical = 10.dp)
             ) {
                 Text("CONNECT SOURCE URL", style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold))

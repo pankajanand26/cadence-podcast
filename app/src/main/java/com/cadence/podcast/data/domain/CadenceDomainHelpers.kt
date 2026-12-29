@@ -13,6 +13,137 @@ import java.time.ZoneId
 import java.time.format.TextStyle
 import java.util.Locale
 
+enum class DiscoverSortOption(val label: String) {
+    DEFAULT("RANK"),
+    MOST_LISTENED("TIME"),
+    MOST_PLAYED("PLAYS"),
+    MOST_COMPLETED("DONE"),
+    EPISODES("EPISODES"),
+    SUBSCRIBED_FIRST("SUBSCRIBED"),
+    TITLE_AZ("A–Z")
+}
+
+data class DiscoverPodcastStats(
+    val rank: Int? = null,
+    val episodeCount: Int? = null,
+    val listenedMs: Long = 0L,
+    val playCount: Int = 0,
+    val completedCount: Int = 0,
+    val isSubscribed: Boolean = false,
+    val matchedPodcastId: String? = null,
+    val latestEpisodeDateMs: Long = 0L
+) {
+    val hasListeningHistory: Boolean get() = playCount > 0 || listenedMs > 0L || completedCount > 0
+}
+
+/**
+ * Pure-Kotlin helper that joins Find directory entries with local subscription,
+ * episode-count, and playback-event stats, and sorts them by any chosen attribute.
+ */
+object DiscoverSortHelper {
+
+    fun statsKey(show: DiscoveredPodcast): String =
+        "${show.sourceType.id}::${show.feedUrl.lowercase(Locale.US).trim()}::${show.externalId.trim()}"
+
+    fun buildStatsMap(
+        shows: List<DiscoveredPodcast>,
+        subscribedPodcasts: List<Podcast>,
+        playbackEvents: List<PlaybackEvent>,
+        episodeCountsByPodcastId: Map<String, Int> = emptyMap()
+    ): Map<String, DiscoverPodcastStats> {
+        val eventsByPodcast = playbackEvents.groupBy { it.podcastId }
+        return shows.associate { show ->
+            val matched = SubscriptionMatcher.findMatchingSubscription(show, subscribedPodcasts)
+            val podcastEvents = matched?.let { eventsByPodcast[it.id].orEmpty() }.orEmpty()
+            val localEpCount = matched?.let { episodeCountsByPodcastId[it.id] }?.takeIf { it > 0 }
+            val dirEpCount = show.episodeCount?.takeIf { it > 0 }
+            statsKey(show) to DiscoverPodcastStats(
+                rank = show.rank?.takeIf { it > 0 },
+                episodeCount = dirEpCount ?: localEpCount,
+                listenedMs = podcastEvents.sumOf { it.durationListenedMs.coerceAtLeast(0L) },
+                playCount = podcastEvents.size,
+                completedCount = podcastEvents.count { it.completed },
+                isSubscribed = matched != null,
+                matchedPodcastId = matched?.id,
+                latestEpisodeDateMs = matched?.latestEpisodeDateMs ?: 0L
+            )
+        }
+    }
+
+    fun sort(
+        shows: List<DiscoveredPodcast>,
+        option: DiscoverSortOption,
+        statsByKey: Map<String, DiscoverPodcastStats>,
+        ascending: Boolean = false
+    ): List<DiscoveredPodcast> {
+        val indexed = shows.withIndex().toList()
+        val comparator: Comparator<IndexedValue<DiscoveredPodcast>> = when (option) {
+            DiscoverSortOption.DEFAULT -> Comparator { a, b ->
+                val ra = statsByKey[statsKey(a.value)]?.rank ?: Int.MAX_VALUE
+                val rb = statsByKey[statsKey(b.value)]?.rank ?: Int.MAX_VALUE
+                val byRank = ra.compareTo(rb)
+                if (byRank != 0) byRank else a.index.compareTo(b.index)
+            }
+            DiscoverSortOption.MOST_LISTENED -> compareByDescending<IndexedValue<DiscoveredPodcast>> {
+                statsByKey[statsKey(it.value)]?.listenedMs ?: 0L
+            }.thenByDescending {
+                statsByKey[statsKey(it.value)]?.playCount ?: 0
+            }.thenBy { it.index }
+            DiscoverSortOption.MOST_PLAYED -> compareByDescending<IndexedValue<DiscoveredPodcast>> {
+                statsByKey[statsKey(it.value)]?.playCount ?: 0
+            }.thenByDescending {
+                statsByKey[statsKey(it.value)]?.listenedMs ?: 0L
+            }.thenBy { it.index }
+            DiscoverSortOption.MOST_COMPLETED -> compareByDescending<IndexedValue<DiscoveredPodcast>> {
+                statsByKey[statsKey(it.value)]?.completedCount ?: 0
+            }.thenByDescending {
+                statsByKey[statsKey(it.value)]?.listenedMs ?: 0L
+            }.thenBy { it.index }
+            DiscoverSortOption.EPISODES -> compareByDescending<IndexedValue<DiscoveredPodcast>> {
+                statsByKey[statsKey(it.value)]?.episodeCount ?: -1
+            }.thenBy {
+                statsByKey[statsKey(it.value)]?.rank ?: Int.MAX_VALUE
+            }.thenBy { it.index }
+            DiscoverSortOption.SUBSCRIBED_FIRST -> compareByDescending<IndexedValue<DiscoveredPodcast>> {
+                if (statsByKey[statsKey(it.value)]?.isSubscribed == true) 1 else 0
+            }.thenByDescending {
+                statsByKey[statsKey(it.value)]?.listenedMs ?: 0L
+            }.thenBy {
+                statsByKey[statsKey(it.value)]?.rank ?: Int.MAX_VALUE
+            }.thenBy { it.index }
+            DiscoverSortOption.TITLE_AZ -> compareBy<IndexedValue<DiscoveredPodcast>> {
+                it.value.title.lowercase(Locale.US)
+            }.thenBy { it.index }
+        }
+
+        val sorted = indexed.sortedWith(comparator).map { it.value }
+        return if (ascending && option != DiscoverSortOption.TITLE_AZ) {
+            sorted.reversed()
+        } else if (ascending && option == DiscoverSortOption.TITLE_AZ) {
+            // For A–Z, default (ascending = false) is A->Z; toggling flips to Z->A
+            sorted.reversed()
+        } else {
+            sorted
+        }
+    }
+
+    fun formatStatsSummary(stats: DiscoverPodcastStats): String {
+        val parts = mutableListOf<String>()
+        stats.rank?.let { parts += "#${it.toString().padStart(2, '0')}" }
+        stats.episodeCount?.let { parts += "$it EPS" }
+        if (stats.listenedMs > 0L) {
+            parts += ListeningStatsCalculator.formatDurationReadable(stats.listenedMs)
+        }
+        if (stats.playCount > 0) {
+            parts += if (stats.playCount == 1) "1 PLAY" else "${stats.playCount} PLAYS"
+        }
+        if (stats.completedCount > 0) {
+            parts += "${stats.completedCount} DONE"
+        }
+        return parts.joinToString(" · ")
+    }
+}
+
 /**
  * Pure-Kotlin matching engine that determines whether a discovered podcast
  * (including lazy Apple Top Chart entries with `apple://id/{id}` URLs) is already subscribed.

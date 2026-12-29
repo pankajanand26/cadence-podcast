@@ -90,6 +90,8 @@ fun CadenceApp(
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val selectedStatsPeriod by viewModel.selectedStatsPeriod.collectAsState()
     val listeningStats by viewModel.listeningStats.collectAsState()
+    val playbackEvents by viewModel.playbackEvents.collectAsState()
+    val episodeCountsByPodcast by viewModel.episodeCountsByPodcast.collectAsState()
 
     var playerExpanded by remember { mutableStateOf(false) }
     var playlistPickerEpisode by remember { mutableStateOf<Episode?>(null) }
@@ -172,7 +174,9 @@ fun CadenceApp(
                 snackbarHost = {
                     SnackbarHost(
                         hostState = snackbarHostState,
-                        modifier = Modifier.padding(bottom = if (showDock) 132.dp else 72.dp)
+                        modifier = Modifier
+                            .navigationBarsPadding()
+                            .padding(bottom = if (showDock) 128.dp else 68.dp)
                     )
                 }
             ) { innerPadding ->
@@ -260,6 +264,8 @@ fun CadenceApp(
                         DiscoverScreen(
                             state = discoverState,
                             subscribedPodcasts = subscribedPodcasts,
+                            playbackEvents = playbackEvents,
+                            episodeCountsByPodcast = episodeCountsByPodcast,
                             onQueryChange = viewModel::updateSearchQuery,
                             onOpenPodcast = { show ->
                                 viewModel.openDiscoveredPodcast(show) { id ->
