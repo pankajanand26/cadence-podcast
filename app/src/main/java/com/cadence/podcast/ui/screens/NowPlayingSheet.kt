@@ -26,6 +26,8 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -83,6 +85,10 @@ fun NowPlayingModal(
     skipForwardSeconds: Int,
     onDismiss: () -> Unit,
     onTogglePlay: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onToggleFavourite: (Episode) -> Unit,
+    onAddToPlaylist: (Episode) -> Unit,
     onSeek: (Long) -> Unit,
     onSkipBy: (Int) -> Unit,
     onSpeedChange: (Float) -> Unit,
@@ -217,26 +223,37 @@ fun NowPlayingModal(
 
             Spacer(modifier = Modifier.height(22.dp))
 
-            // Tactile transport keys
+            // Tactile transport keys (Prev / Back / Play-Pause / Forward / Next)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(56.dp)
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.keySurface)
+                        .border(1.dp, palette.hairline, RoundedCornerShape(8.dp))
+                        .clickable(onClick = onPrevious),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.SkipPrevious, "Previous", modifier = Modifier.size(22.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(palette.keySurface)
                         .border(1.dp, palette.hairline, RoundedCornerShape(8.dp))
                         .clickable { onSkipBy(-skipBackSeconds) },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.Replay10, "Back", modifier = Modifier.size(26.dp))
+                    Icon(Icons.Rounded.Replay10, "Back", modifier = Modifier.size(24.dp))
                 }
                 Box(
                     modifier = Modifier
-                        .size(80.dp)
+                        .size(76.dp)
                         .clip(CircleShape)
                         .background(palette.volt)
                         .border(1.5.dp, palette.onVolt, CircleShape)
@@ -247,23 +264,53 @@ fun NowPlayingModal(
                         imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (state.isPlaying) "Pause" else "Play",
                         tint = palette.onVolt,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(38.dp)
                     )
                 }
                 Box(
                     modifier = Modifier
-                        .size(56.dp)
+                        .size(50.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(palette.keySurface)
                         .border(1.dp, palette.hairline, RoundedCornerShape(8.dp))
                         .clickable { onSkipBy(skipForwardSeconds) },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.Forward30, "Forward", modifier = Modifier.size(26.dp))
+                    Icon(Icons.Rounded.Forward30, "Forward", modifier = Modifier.size(24.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.keySurface)
+                        .border(1.dp, palette.hairline, RoundedCornerShape(8.dp))
+                        .clickable(onClick = onNext),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.SkipNext, "Next", modifier = Modifier.size(22.dp))
                 }
             }
 
             Spacer(modifier = Modifier.weight(1f))
+
+            // Quick Favourite & Playlist action bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                StudioKey(
+                    label = if (episode.isSaved) "★ FAVOURITED" else "☆ FAVOURITE",
+                    active = episode.isSaved,
+                    modifier = Modifier.weight(1f)
+                ) { onToggleFavourite(episode) }
+                StudioKey(
+                    label = "+ PLAYLIST",
+                    active = false,
+                    modifier = Modifier.weight(1f)
+                ) { onAddToPlaylist(episode) }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
 
             // Sharp 4-key instrument strip
             Row(

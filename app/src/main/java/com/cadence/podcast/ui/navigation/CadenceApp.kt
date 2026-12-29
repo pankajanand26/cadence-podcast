@@ -1,17 +1,14 @@
 package com.cadence.podcast.ui.navigation
 
+import android.app.Activity
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import android.app.Activity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -25,6 +22,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,21 +32,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.cadence.podcast.data.model.Episode
 import com.cadence.podcast.data.model.ThemeMode
+import com.cadence.podcast.ui.components.BottomRightTransportCluster
 import com.cadence.podcast.ui.components.FloatingPillDock
+import com.cadence.podcast.ui.components.PlaylistPickerSheet
 import com.cadence.podcast.ui.screens.DiscoverScreen
 import com.cadence.podcast.ui.screens.LibraryScreen
 import com.cadence.podcast.ui.screens.ListenScreen
 import com.cadence.podcast.ui.screens.NowPlayingModal
+import com.cadence.podcast.ui.screens.PlaylistDetailScreen
 import com.cadence.podcast.ui.screens.PodcastDetailScreen
 import com.cadence.podcast.ui.screens.SourcesScreen
+import com.cadence.podcast.ui.screens.StatsScreen
 import com.cadence.podcast.ui.theme.CadenceTheme
 import com.cadence.podcast.ui.viewmodel.CadenceViewModel
 import kotlinx.coroutines.launch
@@ -76,18 +81,18 @@ fun CadenceApp(
     val queueEpisodes by viewModel.queueEpisodes.collectAsState()
     val downloads by viewModel.downloads.collectAsState()
     val savedEpisodes by viewModel.savedEpisodes.collectAsState()
+    val playlists by viewModel.playlists.collectAsState()
     val downloadedBytes by viewModel.downloadedBytes.collectAsState()
     val sourceConfigs by viewModel.sourceConfigs.collectAsState()
     val playbackState by viewModel.playbackState.collectAsState()
     val bookmarks by viewModel.currentBookmarks.collectAsState()
     val discoverState by viewModel.discoverState.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
+    val selectedStatsPeriod by viewModel.selectedStatsPeriod.collectAsState()
+    val listeningStats by viewModel.listeningStats.collectAsState()
 
     var playerExpanded by remember { mutableStateOf(false) }
-
-    val subscribedUrls = remember(subscribedPodcasts) {
-        subscribedPodcasts.map { it.feedUrl }.toSet()
-    }
+    var playlistPickerEpisode by remember { mutableStateOf<Episode?>(null) }
 
     val opmlImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -157,6 +162,9 @@ fun CadenceApp(
         }
     }
 
+    val showDock = currentRoute in setOf("now", "shelf", "find")
+    val showTransportCluster = !playerExpanded && currentRoute != "settings"
+
     CadenceTheme(themeMode = settings.themeMode) {
         Box(modifier = Modifier.fillMaxSize()) {
             Scaffold(
@@ -164,7 +172,7 @@ fun CadenceApp(
                 snackbarHost = {
                     SnackbarHost(
                         hostState = snackbarHostState,
-                        modifier = Modifier.padding(bottom = 84.dp)
+                        modifier = Modifier.padding(bottom = if (showDock) 132.dp else 72.dp)
                     )
                 }
             ) { innerPadding ->
@@ -205,6 +213,10 @@ fun CadenceApp(
                             onToggleVoiceBoost = { viewModel.playbackController.toggleVoiceBoost() },
                             onExpandStudio = { playerExpanded = true },
                             onQueueEpisode = { viewModel.addToQueue(it.id, playNext = true) },
+                            onRemoveFromQueue = viewModel::removeFromQueue,
+                            onMoveQueueItem = viewModel::moveQueueItem,
+                            onClearQueue = viewModel::clearQueue,
+                            onAddEpisodeToPlaylist = { playlistPickerEpisode = it },
                             onDownloadEpisode = viewModel::toggleDownload,
                             onTogglePlayed = viewModel::togglePlayed,
                             onToggleSaved = viewModel::toggleSaved,
@@ -220,11 +232,21 @@ fun CadenceApp(
                         LibraryScreen(
                             podcasts = subscribedPodcasts,
                             downloads = downloads,
-                            saved = savedEpisodes,
+                            favourites = savedEpisodes,
+                            playlists = playlists,
                             downloadedBytes = downloadedBytes,
                             onOpenPodcast = { id -> navController.navigate("podcast/$id") },
+                            onOpenPlaylist = { id -> navController.navigate("playlist/$id") },
+                            onOpenStats = { navController.navigate("stats") },
                             onOpenSettings = { navController.navigate("settings") },
                             onPlayEpisode = viewModel::playEpisode,
+                            onToggleFavourite = viewModel::toggleSaved,
+                            onPlayFavourites = viewModel::playFavourites,
+                            onQueueFavourites = { viewModel.queueFavourites(replace = false) },
+                            onAddEpisodeToPlaylist = { playlistPickerEpisode = it },
+                            onCreatePlaylist = { name, desc -> viewModel.createPlaylist(name, desc) },
+                            onPlayPlaylist = viewModel::playPlaylist,
+                            onQueuePlaylist = viewModel::queuePlaylist,
                             onImportLocalAudio = { localAudioLauncher.launch(arrayOf("audio/*")) },
                             onGoToSearch = { navController.navigate("find") },
                             bottomPadding = PaddingValues(
@@ -237,7 +259,7 @@ fun CadenceApp(
                     composable("find") {
                         DiscoverScreen(
                             state = discoverState,
-                            subscribedFeedUrls = subscribedUrls,
+                            subscribedPodcasts = subscribedPodcasts,
                             onQueryChange = viewModel::updateSearchQuery,
                             onOpenPodcast = { show ->
                                 viewModel.openDiscoveredPodcast(show) { id ->
@@ -250,6 +272,21 @@ fun CadenceApp(
                                     navController.navigate("podcast/$id")
                                 }
                             },
+                            bottomPadding = PaddingValues(
+                                top = innerPadding.calculateTopPadding(),
+                                bottom = innerPadding.calculateBottomPadding()
+                            )
+                        )
+                    }
+
+                    composable("stats") {
+                        StatsScreen(
+                            stats = listeningStats,
+                            selectedPeriod = selectedStatsPeriod,
+                            onSelectPeriod = viewModel::setStatsPeriod,
+                            onClearStats = viewModel::clearPlaybackStats,
+                            onBack = { navController.popBackStack() },
+                            onOpenPodcast = { id -> navController.navigate("podcast/$id") },
                             bottomPadding = PaddingValues(
                                 top = innerPadding.calculateTopPadding(),
                                 bottom = innerPadding.calculateBottomPadding()
@@ -302,6 +339,7 @@ fun CadenceApp(
                             onSetAutoDownload = viewModel::setShowAutoDownload,
                             onPlayEpisode = viewModel::playEpisode,
                             onQueueEpisode = { viewModel.addToQueue(it.id, playNext = true) },
+                            onAddEpisodeToPlaylist = { playlistPickerEpisode = it },
                             onDownloadEpisode = viewModel::toggleDownload,
                             onTogglePlayed = viewModel::togglePlayed,
                             onToggleSaved = viewModel::toggleSaved,
@@ -311,11 +349,59 @@ fun CadenceApp(
                             )
                         )
                     }
+
+                    composable(
+                        route = "playlist/{playlistId}",
+                        arguments = listOf(navArgument("playlistId") { type = NavType.StringType })
+                    ) { backStackEntry ->
+                        val playlistId = backStackEntry.arguments?.getString("playlistId").orEmpty()
+                        val playlistFlow = remember(playlistId) { viewModel.observePlaylist(playlistId) }
+                        val episodesFlow = remember(playlistId) { viewModel.observeEpisodesForPlaylist(playlistId) }
+                        val playlist by playlistFlow.collectAsState()
+                        val episodes by episodesFlow.collectAsState()
+
+                        PlaylistDetailScreen(
+                            playlist = playlist,
+                            episodes = episodes,
+                            currentEpisodeId = playbackState.currentEpisode?.id,
+                            isPlaying = playbackState.isPlaying,
+                            onBack = { navController.popBackStack() },
+                            onPlayAll = { viewModel.playPlaylist(playlistId) },
+                            onQueueAll = { replace -> viewModel.queuePlaylist(playlistId, replace) },
+                            onRename = { name, desc -> viewModel.renamePlaylist(playlistId, name, desc) },
+                            onDelete = {
+                                viewModel.deletePlaylist(playlistId)
+                                navController.popBackStack()
+                            },
+                            onPlayEpisode = viewModel::playEpisode,
+                            onMoveEpisode = { from, to -> viewModel.movePlaylistItem(playlistId, from, to) },
+                            onRemoveEpisode = { epId -> viewModel.removeEpisodeFromPlaylist(playlistId, epId) },
+                            bottomPadding = PaddingValues(
+                                top = innerPadding.calculateTopPadding(),
+                                bottom = innerPadding.calculateBottomPadding()
+                            )
+                        )
+                    }
                 }
             }
 
+            // Bottom-right tactile transport control capsule (Previous / Start-Play-Pause / Next)
+            if (showTransportCluster) {
+                BottomRightTransportCluster(
+                    isPlaying = playbackState.isPlaying,
+                    hasLoadedEpisode = playbackState.currentEpisode != null,
+                    onPrevious = viewModel::playPreviousEpisode,
+                    onStartOrTogglePlay = viewModel::startOrTogglePlay,
+                    onNext = viewModel::playNextEpisode,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 16.dp, bottom = if (showDock) 78.dp else 18.dp)
+                )
+            }
+
             // Floating hardware pill dock (NOW / SHELF / FIND)
-            if (currentRoute in setOf("now", "shelf", "find")) {
+            if (showDock) {
                 FloatingPillDock(
                     labels = DockTabs,
                     selectedRoute = currentRoute,
@@ -346,6 +432,10 @@ fun CadenceApp(
                     skipForwardSeconds = settings.skipForwardSeconds,
                     onDismiss = { playerExpanded = false },
                     onTogglePlay = { viewModel.playbackController.togglePlayPause() },
+                    onPrevious = viewModel::playPreviousEpisode,
+                    onNext = viewModel::playNextEpisode,
+                    onToggleFavourite = viewModel::toggleSaved,
+                    onAddToPlaylist = { ep -> playlistPickerEpisode = ep },
                     onSeek = { viewModel.playbackController.seekTo(it) },
                     onSkipBy = { viewModel.playbackController.skipBy(it) },
                     onSpeedChange = { viewModel.playbackController.setPlaybackSpeed(it) },
@@ -357,6 +447,22 @@ fun CadenceApp(
                     onPlayQueueItem = viewModel::playEpisode,
                     onRemoveQueueItem = viewModel::removeFromQueue,
                     onOpenShow = { id -> navController.navigate("podcast/$id") }
+                )
+            }
+
+            playlistPickerEpisode?.let { ep ->
+                PlaylistPickerSheet(
+                    episode = ep,
+                    playlists = playlists,
+                    onToggleInPlaylist = { playlistId, currentlyIn ->
+                        viewModel.toggleEpisodeInPlaylist(playlistId, ep.id, currentlyIn)
+                    },
+                    onCreatePlaylistWithEpisode = { name, desc ->
+                        viewModel.createPlaylist(name, desc) { created ->
+                            viewModel.addEpisodeToPlaylist(created.id, ep.id)
+                        }
+                    },
+                    onDismiss = { playlistPickerEpisode = null }
                 )
             }
         }

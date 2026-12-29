@@ -32,7 +32,7 @@ object OpmlProcessor {
                 val xmlUrl = parser.getAttributeValue(null, "xmlUrl")
                     ?: parser.getAttributeValue(null, "xmlurl")
                     ?: ""
-                if (xmlUrl.isNotBlank() && seenUrls.add(xmlUrl.trim().lowercase())) {
+                if (xmlUrl.isNotBlank() && seenUrls.add(xmlUrl.trim().lowercase().trimEnd('/'))) {
                     val title = parser.getAttributeValue(null, "title")
                         ?: parser.getAttributeValue(null, "text")
                         ?: xmlUrl

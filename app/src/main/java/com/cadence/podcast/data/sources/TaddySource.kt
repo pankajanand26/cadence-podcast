@@ -55,34 +55,44 @@ class TaddySource(private val client: OkHttpClient) : PodcastSourceAdapter {
             val body = client.newCall(req).execute().use { res ->
                 if (res.isSuccessful) res.body?.string() else null
             } ?: return@withContext emptyList()
-            val series = JSONObject(body)
-                .optJSONObject("data")
-                ?.optJSONObject("searchForTerm")
-                ?.optJSONArray("podcastSeries") ?: return@withContext emptyList()
-            buildList {
-                for (i in 0 until series.length()) {
-                    val obj = series.optJSONObject(i) ?: continue
-                    val rss = obj.optString("rssUrl")
-                    val name = obj.optString("name")
-                    if (rss.isBlank() || name.isBlank()) continue
-                    add(
-                        DiscoveredPodcast(
-                            title = name,
-                            author = obj.optString("authorName"),
-                            feedUrl = rss,
-                            artworkUrl = obj.optString("imageUrl"),
-                            description = obj.optString("description"),
-                            genre = "Taddy",
-                            sourceType = SourceType.TADDY,
-                            externalId = obj.optString("uuid"),
-                            websiteUrl = obj.optString("websiteUrl"),
-                            episodeCount = obj.optInt("totalEpisodesCount").takeIf { it > 0 }
-                        )
-                    )
-                }
-            }
+            parseSearchJson(body)
         } catch (_: Exception) {
             emptyList()
+        }
+    }
+
+    companion object {
+        internal fun parseSearchJson(body: String): List<DiscoveredPodcast> {
+            return try {
+                val series = JSONObject(body)
+                    .optJSONObject("data")
+                    ?.optJSONObject("searchForTerm")
+                    ?.optJSONArray("podcastSeries") ?: return emptyList()
+                buildList {
+                    for (i in 0 until series.length()) {
+                        val obj = series.optJSONObject(i) ?: continue
+                        val rss = obj.optString("rssUrl")
+                        val name = obj.optString("name")
+                        if (rss.isBlank() || name.isBlank()) continue
+                        add(
+                            DiscoveredPodcast(
+                                title = name,
+                                author = obj.optString("authorName"),
+                                feedUrl = rss,
+                                artworkUrl = obj.optString("imageUrl"),
+                                description = obj.optString("description"),
+                                genre = "Taddy",
+                                sourceType = SourceType.TADDY,
+                                externalId = obj.optString("uuid"),
+                                websiteUrl = obj.optString("websiteUrl"),
+                                episodeCount = obj.optInt("totalEpisodesCount").takeIf { it > 0 }
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
     }
 }

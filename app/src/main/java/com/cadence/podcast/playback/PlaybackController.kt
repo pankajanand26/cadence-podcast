@@ -8,6 +8,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
+import com.cadence.podcast.data.domain.QueueOperations
 import com.cadence.podcast.data.model.Episode
 import com.cadence.podcast.data.model.PlaybackState
 import com.cadence.podcast.data.model.SleepTimerOption
@@ -33,6 +34,7 @@ class PlaybackController(
     private var controller: MediaController? = null
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private val historyStack = ArrayDeque<String>()
 
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
@@ -87,7 +89,14 @@ class PlaybackController(
         }
     }
 
-    fun playEpisode(episode: Episode) {
+    fun playEpisode(episode: Episode, recordInHistory: Boolean = true) {
+        val prevId = _state.value.currentEpisode?.id
+        if (recordInHistory && prevId != null && prevId != episode.id) {
+            if (historyStack.lastOrNull() != prevId) {
+                historyStack.addLast(prevId)
+                while (historyStack.size > 40) historyStack.removeFirst()
+            }
+        }
         scope.launch {
             connect()
             val mc = controller ?: return@launch
@@ -147,11 +156,68 @@ class PlaybackController(
             connect()
             val mc = controller ?: return@launch
             if (mc.mediaItemCount == 0 || mc.currentMediaItem?.mediaId != current.id) {
-                playEpisode(current)
+                playEpisode(current, recordInHistory = false)
                 return@launch
             }
             if (mc.isPlaying) mc.pause() else mc.play()
         }
+    }
+
+    fun startOrTogglePlay(fallbackOrdered: List<Episode> = emptyList()) {
+        val current = _state.value.currentEpisode
+        if (current != null) {
+            togglePlayPause()
+        } else {
+            fallbackOrdered.firstOrNull()?.let { playEpisode(it) }
+        }
+    }
+
+    fun playNext(queue: List<Episode>, fallbackFeed: List<Episode> = emptyList()): Boolean {
+        val currentId = _state.value.currentEpisode?.id
+        val nextId = QueueOperations.nextAfter(
+            queueIds = queue.map { it.id },
+            currentEpisodeId = currentId,
+            fallbackOrderedIds = fallbackFeed.map { it.id }
+        ) ?: return false
+        val nextEp = queue.firstOrNull { it.id == nextId } ?: fallbackFeed.firstOrNull { it.id == nextId }
+        if (nextEp != null) {
+            playEpisode(nextEp)
+            return true
+        }
+        scope.launch {
+            repository.getEpisode(nextId)?.let { playEpisode(it) }
+        }
+        return true
+    }
+
+    fun playPrevious(orderedFeed: List<Episode> = emptyList()): Boolean {
+        val currentId = _state.value.currentEpisode?.id
+        val posMs = _state.value.positionMs
+        val prevId = QueueOperations.previousBefore(
+            historyStack = historyStack.toList(),
+            currentEpisodeId = currentId,
+            orderedIds = orderedFeed.map { it.id }
+        )
+        if (prevId != null && (posMs < 15_000L || !_state.value.isPlaying)) {
+            while (historyStack.isNotEmpty()) {
+                val popped = historyStack.removeLast()
+                if (popped == prevId) break
+            }
+            val inMemory = orderedFeed.firstOrNull { it.id == prevId }
+            if (inMemory != null) {
+                playEpisode(inMemory, recordInHistory = false)
+            } else {
+                scope.launch {
+                    repository.getEpisode(prevId)?.let { playEpisode(it, recordInHistory = false) }
+                }
+            }
+            return true
+        }
+        if (currentId != null) {
+            seekTo(0L)
+            return true
+        }
+        return false
     }
 
     fun seekTo(positionMs: Long) {

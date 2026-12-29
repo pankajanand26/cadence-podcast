@@ -245,3 +245,100 @@ interface SourceConfigDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAllIgnore(configs: List<SourceConfigEntity>)
 }
+
+@Dao
+interface PlaylistDao {
+    @Query("SELECT * FROM playlists ORDER BY updatedAtMs DESC, name ASC")
+    fun observeAllPlaylists(): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT * FROM playlists WHERE id = :playlistId LIMIT 1")
+    fun observePlaylist(playlistId: String): Flow<PlaylistEntity?>
+
+    @Query("SELECT * FROM playlists WHERE id = :playlistId LIMIT 1")
+    suspend fun getPlaylistById(playlistId: String): PlaylistEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPlaylist(playlist: PlaylistEntity)
+
+    @Query("UPDATE playlists SET name = :name, description = :description, updatedAtMs = :updatedAtMs WHERE id = :playlistId")
+    suspend fun updatePlaylistMeta(playlistId: String, name: String, description: String, updatedAtMs: Long)
+
+    @Query("UPDATE playlists SET updatedAtMs = :updatedAtMs WHERE id = :playlistId")
+    suspend fun touchPlaylist(playlistId: String, updatedAtMs: Long)
+
+    @Query("DELETE FROM playlists WHERE id = :playlistId")
+    suspend fun deletePlaylist(playlistId: String)
+
+    @Query("SELECT * FROM playlist_items ORDER BY playlistId ASC, position ASC")
+    fun observeAllItems(): Flow<List<PlaylistItemEntity>>
+
+    @Query("SELECT * FROM playlist_items WHERE playlistId = :playlistId ORDER BY position ASC")
+    suspend fun getItemsOnce(playlistId: String): List<PlaylistItemEntity>
+
+    @Query(
+        """
+        SELECT e.id, e.podcastId, p.title AS podcastTitle, p.artworkUrl AS podcastArtworkUrl,
+               e.guid, e.title, e.description, e.audioUrl, e.mimeType, e.publishedAtMs,
+               e.durationMs, e.positionMs, e.isPlayed, e.isSaved, e.downloadStatus,
+               e.localPath, e.fileSizeBytes, e.downloadProgress, e.chaptersUrl,
+               e.transcriptUrl, e.transcriptType, e.episodeNumber, e.seasonNumber,
+               e.episodeArtworkUrl, e.linkUrl
+        FROM playlist_items pi
+        INNER JOIN episodes e ON pi.episodeId = e.id
+        INNER JOIN podcasts p ON e.podcastId = p.id
+        WHERE pi.playlistId = :playlistId
+        ORDER BY pi.position ASC
+        """
+    )
+    fun observeEpisodesForPlaylist(playlistId: String): Flow<List<EpisodeWithPodcastRow>>
+
+    @Query(
+        """
+        SELECT e.id, e.podcastId, p.title AS podcastTitle, p.artworkUrl AS podcastArtworkUrl,
+               e.guid, e.title, e.description, e.audioUrl, e.mimeType, e.publishedAtMs,
+               e.durationMs, e.positionMs, e.isPlayed, e.isSaved, e.downloadStatus,
+               e.localPath, e.fileSizeBytes, e.downloadProgress, e.chaptersUrl,
+               e.transcriptUrl, e.transcriptType, e.episodeNumber, e.seasonNumber,
+               e.episodeArtworkUrl, e.linkUrl
+        FROM playlist_items pi
+        INNER JOIN episodes e ON pi.episodeId = e.id
+        INNER JOIN podcasts p ON e.podcastId = p.id
+        WHERE pi.playlistId = :playlistId
+        ORDER BY pi.position ASC
+        """
+    )
+    suspend fun getEpisodesForPlaylistOnce(playlistId: String): List<EpisodeWithPodcastRow>
+
+    @Query("SELECT MAX(position) FROM playlist_items WHERE playlistId = :playlistId")
+    suspend fun maxItemPosition(playlistId: String): Int?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertItemIgnore(item: PlaylistItemEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertItems(items: List<PlaylistItemEntity>)
+
+    @Query("DELETE FROM playlist_items WHERE playlistId = :playlistId AND episodeId = :episodeId")
+    suspend fun removeItem(playlistId: String, episodeId: String)
+
+    @Query("DELETE FROM playlist_items WHERE playlistId = :playlistId")
+    suspend fun clearItems(playlistId: String)
+
+    @Query("SELECT playlistId FROM playlist_items WHERE episodeId = :episodeId")
+    fun observePlaylistIdsContaining(episodeId: String): Flow<List<String>>
+}
+
+@Dao
+interface PlaybackEventDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(event: PlaybackEventEntity)
+
+    @Query("SELECT * FROM playback_events ORDER BY timestampMs DESC")
+    fun observeAll(): Flow<List<PlaybackEventEntity>>
+
+    @Query("SELECT * FROM playback_events WHERE timestampMs >= :sinceMs ORDER BY timestampMs DESC")
+    fun observeSince(sinceMs: Long): Flow<List<PlaybackEventEntity>>
+
+    @Query("DELETE FROM playback_events")
+    suspend fun clearAll()
+}

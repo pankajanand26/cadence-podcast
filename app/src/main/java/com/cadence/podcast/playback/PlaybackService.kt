@@ -48,6 +48,8 @@ class PlaybackService : MediaSessionService() {
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var persistJob: Job? = null
+    private var activeListenStartElapsedMs: Long? = null
+    private var activeListenEpisodeId: String? = null
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -72,9 +74,18 @@ class PlaybackService : MediaSessionService() {
                 attachLoudnessEnhancer(audioSessionId)
             }
 
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                flushListeningDelta(completed = false)
+                if (exoPlayer.isPlaying) {
+                    activeListenEpisodeId = mediaItem?.mediaId
+                    activeListenStartElapsedMs = android.os.SystemClock.elapsedRealtime()
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
                     val finishedId = exoPlayer.currentMediaItem?.mediaId ?: return
+                    flushListeningDelta(completed = true, overrideEpisodeId = finishedId)
                     serviceScope.launch {
                         app.container.repository.markPlayed(finishedId, true)
                         val settings = app.container.settingsStore.settingsFlow.first()
@@ -93,7 +104,14 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) startPersistLoop() else saveCurrentPositionOnce()
+                if (isPlaying) {
+                    activeListenEpisodeId = exoPlayer.currentMediaItem?.mediaId
+                    activeListenStartElapsedMs = android.os.SystemClock.elapsedRealtime()
+                    startPersistLoop()
+                } else {
+                    flushListeningDelta(completed = false)
+                    saveCurrentPositionOnce()
+                }
             }
         })
 
@@ -155,9 +173,45 @@ class PlaybackService : MediaSessionService() {
     private fun startPersistLoop() {
         persistJob?.cancel()
         persistJob = serviceScope.launch {
+            var tick = 0
             while (true) {
                 saveCurrentPositionOnce()
+                tick++
+                if (tick % 4 == 0 && player?.isPlaying == true) {
+                    flushListeningDelta(completed = false, keepActiveSession = true)
+                }
                 delay(4_000L)
+            }
+        }
+    }
+
+    private fun flushListeningDelta(
+        completed: Boolean,
+        overrideEpisodeId: String? = null,
+        keepActiveSession: Boolean = false
+    ) {
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        val epId = overrideEpisodeId ?: activeListenEpisodeId ?: player?.currentMediaItem?.mediaId ?: return
+        val start = activeListenStartElapsedMs
+        val rawDelta = if (start != null && nowElapsed >= start) nowElapsed - start else 0L
+        val safeDelta = rawDelta.coerceIn(0L, 6 * 60 * 60_000L)
+
+        if (keepActiveSession) {
+            activeListenEpisodeId = epId
+            activeListenStartElapsedMs = nowElapsed
+        } else {
+            activeListenStartElapsedMs = null
+            activeListenEpisodeId = null
+        }
+
+        if (safeDelta >= 1_000L || completed) {
+            val app = application as CadenceApplication
+            serviceScope.launch(Dispatchers.IO) {
+                app.container.repository.recordListeningEvent(
+                    episodeId = epId,
+                    durationListenedMs = safeDelta,
+                    completed = completed
+                )
             }
         }
     }
@@ -184,6 +238,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        flushListeningDelta(completed = false)
         saveCurrentPositionOnce()
         persistJob?.cancel()
         serviceScope.cancel()

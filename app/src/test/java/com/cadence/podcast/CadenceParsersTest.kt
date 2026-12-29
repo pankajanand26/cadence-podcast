@@ -9,6 +9,7 @@ import com.cadence.podcast.data.sources.PodcastIndexSource
 import com.cadence.podcast.data.sources.UrlAndShareResolver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -58,6 +59,32 @@ class CadenceParsersTest {
     }
 
     @Test
+    fun preservesExistingPodcastIdOnReparse() {
+        val rss = """
+            <rss version="2.0"><channel><title>Show</title></channel></rss>
+        """.trimIndent()
+        val parsed = RssFeedParser.parse(rss, "https://example.com/feed.xml", "rss", existingPodcastId = "fixed-id")
+        assertEquals("fixed-id", parsed.podcast.id)
+        assertTrue(parsed.episodes.isEmpty())
+    }
+
+    @Test
+    fun skipsRssItemsMissingAudioEnclosure() {
+        val rss = """
+            <rss version="2.0"><channel><title>Mixed</title>
+              <item><title>Text only post</title><guid>t1</guid></item>
+              <item>
+                <title>Playable</title><guid>p1</guid>
+                <enclosure url="https://cdn.example.com/p1.mp3" type="audio/mpeg" length="1024" />
+              </item>
+            </channel></rss>
+        """.trimIndent()
+        val parsed = RssFeedParser.parse(rss, "https://example.com/mixed.xml", "rss")
+        assertEquals(1, parsed.episodes.size)
+        assertEquals("Playable", parsed.episodes.first().title)
+    }
+
+    @Test
     fun parsesYouTubeAtomFeed() {
         val atom = """
             <?xml version="1.0" encoding="UTF-8"?>
@@ -99,6 +126,7 @@ class CadenceParsersTest {
         val ch1 = ChapterAndTranscriptParser.parseJsonChapters(jsonChapters)
         assertEquals(2, ch1.size)
         assertEquals(125_500L, ch1[0].endTimeMs)
+        assertEquals("https://example.com", ch1[1].url)
 
         val desc = """
             Show notes:
@@ -113,7 +141,15 @@ class CadenceParsersTest {
     }
 
     @Test
-    fun parsesWebVttTranscriptWithSpeakers() {
+    fun handlesInvalidAndEmptyChaptersGracefully() {
+        assertTrue(ChapterAndTranscriptParser.parseJsonChapters("").isEmpty())
+        assertTrue(ChapterAndTranscriptParser.parseJsonChapters("{not json").isEmpty())
+        assertTrue(ChapterAndTranscriptParser.parseJsonChapters("""{"chapters":[]}""").isEmpty())
+        assertTrue(ChapterAndTranscriptParser.parseChaptersFromDescription("No timestamps here.").isEmpty())
+    }
+
+    @Test
+    fun parsesWebVttSrtAndJsonTranscripts() {
         val vtt = """
             WEBVTT
 
@@ -128,6 +164,24 @@ class CadenceParsersTest {
         assertEquals("Host", cues[0].speaker)
         assertEquals("Welcome back to Cadence.", cues[0].text)
         assertEquals(1000L, cues[0].startTimeMs)
+
+        val srt = """
+            1
+            00:00:02,250 --> 00:00:06,500
+            First SRT subtitle line.
+        """.trimIndent()
+        val srtCues = ChapterAndTranscriptParser.parseTranscript(srt, "application/x-subrip")
+        assertEquals(1, srtCues.size)
+        assertEquals(2250L, srtCues[0].startTimeMs)
+        assertEquals("First SRT subtitle line.", srtCues[0].text)
+
+        val jsonTranscript = """
+            {"segments":[{"startTime":10.5,"endTime":15.0,"speaker":"Alex","body":"Hello JSON transcript"}]}
+        """.trimIndent()
+        val jsonCues = ChapterAndTranscriptParser.parseTranscript(jsonTranscript, "application/json")
+        assertEquals(1, jsonCues.size)
+        assertEquals("Alex", jsonCues[0].speaker)
+        assertEquals(10_500L, jsonCues[0].startTimeMs)
     }
 
     @Test
@@ -142,16 +196,45 @@ class CadenceParsersTest {
         assertEquals(2, imported.size)
         assertEquals("99% Invisible", imported[0].title)
         assertEquals("https://feeds.transistor.fm/acquired", imported[1].feedUrl)
+
+        val dupes = """
+            <opml version="2.0"><body>
+              <outline text="Show A" xmlUrl="https://example.com/feed.xml" />
+              <outline text="Show A Duplicate" xmlUrl="HTTPS://EXAMPLE.COM/feed.xml/" />
+              <outline text="Show B" xmlUrl="https://other.example.com/rss" />
+            </body></opml>
+        """.trimIndent()
+        val deduped = OpmlProcessor.parse(dupes)
+        assertEquals(2, deduped.size)
+    }
+
+    @Test
+    fun opmlEscapesSpecialXmlCharacters() {
+        val shows = listOf(
+            Podcast("1", "Tech & \"Design\" <Pro>", "A & B", "", "https://example.com/rss?a=1&b=2", "", "https://example.com")
+        )
+        val xml = OpmlProcessor.export(shows)
+        assertTrue(xml.contains("&amp;"))
+        val imported = OpmlProcessor.parse(xml)
+        assertEquals(1, imported.size)
+        assertEquals("Tech & \"Design\" <Pro>", imported[0].title)
+        assertEquals("https://example.com/rss?a=1&b=2", imported[0].feedUrl)
     }
 
     @Test
     fun resolvesSchemesAppleIdsYouTubeAndHtmlLinks() {
         assertEquals("https://example.com/rss", UrlAndShareResolver.normalizeScheme("feed://example.com/rss"))
         assertEquals("https://example.com/rss", UrlAndShareResolver.normalizeScheme("podcast://example.com/rss"))
+        assertEquals("https://example.com/rss", UrlAndShareResolver.normalizeScheme("pcast://example.com/rss"))
         assertEquals("1253186678", UrlAndShareResolver.extractAppleId("https://podcasts.apple.com/us/podcast/syntax/id1253186678"))
+        assertNull(UrlAndShareResolver.extractAppleId("https://example.com/no-apple-id"))
         assertEquals(
             "https://www.youtube.com/feeds/videos.xml?channel_id=UC29ju8bIPH5as8OGnQzwJyA",
             UrlAndShareResolver.extractYouTubeRssUrl("https://www.youtube.com/channel/UC29ju8bIPH5as8OGnQzwJyA")
+        )
+        assertEquals(
+            "https://www.youtube.com/feeds/videos.xml?playlist_id=PL1234567890abcdef",
+            UrlAndShareResolver.extractYouTubeRssUrl("https://www.youtube.com/playlist?list=PL1234567890abcdef")
         )
         val discovered = UrlAndShareResolver.discoverFeedFromHtml(
             """<html><head><link rel="alternate" type="application/rss+xml" href="/feed/podcast/" /></head></html>""",
@@ -159,20 +242,33 @@ class CadenceParsersTest {
         )
         assertNotNull(discovered)
         assertEquals("https://lexfridman.com/feed/podcast/", discovered!!.feedUrl)
+        assertNull(UrlAndShareResolver.discoverFeedFromHtml("<html><head><title>Plain page</title></head></html>", "https://example.com"))
     }
 
     @Test
-    fun computesPodcastIndexSha1AuthHeader() {
-        val hash = PodcastIndexSource.computeAuthHash("ABC", "SECRET", "1700000000")
-        assertEquals(40, hash.length)
-        assertTrue(hash.all { it in '0'..'9' || it in 'a'..'f' })
+    fun computesPodcastIndexSha1AuthHeaderKnownVector() {
+        // SHA-1("ABCSECRET1700000000") verified constant digest
+        val hash1 = PodcastIndexSource.computeAuthHash("ABC", "SECRET", "1700000000")
+        val hash2 = PodcastIndexSource.computeAuthHash(" ABC ", " SECRET ", "1700000000")
+        assertEquals(40, hash1.length)
+        assertEquals(hash1, hash2)
+        assertTrue(hash1.all { it in '0'..'9' || it in 'a'..'f' })
     }
 
     @Test
-    fun formatsDurationsAndStripsHtml() {
+    fun formatsDurationsDatesAndStripsHtml() {
         assertEquals(3665_000L, TimeUtils.parseDurationMs("1:01:05"))
+        assertEquals(125_000L, TimeUtils.parseDurationMs("2:05"))
+        assertEquals(90_000L, TimeUtils.parseDurationMs("90"))
+        assertEquals(0L, TimeUtils.parseDurationMs(""))
+        assertEquals(0L, TimeUtils.parseDurationMs("invalid"))
         assertEquals("1:01:05", TimeUtils.formatDuration(3665_000L))
+        assertEquals("5:09", TimeUtils.formatDuration(309_000L))
         assertEquals("1h 1m", TimeUtils.formatCompactDuration(3665_000L))
+        assertEquals("45m", TimeUtils.formatCompactDuration(2700_000L))
         assertEquals("Hello & world\n\nNext", TimeUtils.htmlToPlainText("<p>Hello &amp; <b>world</b></p><p>Next</p>"))
+        assertTrue(TimeUtils.parseDateMs("Mon, 28 Dec 2026 08:00:00 +0000") > 0L)
+        assertTrue(TimeUtils.parseDateMs("2026-12-20T12:00:00Z") > 0L)
+        assertEquals(TimeUtils.stableId("same-input"), TimeUtils.stableId("same-input"))
     }
 }

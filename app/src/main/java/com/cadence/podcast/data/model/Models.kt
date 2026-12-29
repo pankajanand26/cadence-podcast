@@ -320,6 +320,66 @@ data class PlaybackState(
     val errorMessage: String? = null
 )
 
+data class Playlist(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
+
+data class PlaylistWithEpisodes(
+    val playlist: Playlist,
+    val episodes: List<Episode>
+) {
+    val episodeCount: Int get() = episodes.size
+    val totalDurationMs: Long get() = episodes.sumOf { it.durationMs.coerceAtLeast(0L) }
+}
+
+data class PlaybackEvent(
+    val id: String,
+    val episodeId: String,
+    val podcastId: String,
+    val podcastTitle: String,
+    val durationListenedMs: Long,
+    val completed: Boolean = false,
+    val timestampMs: Long
+)
+
+enum class StatsPeriod(val label: String, val shortLabel: String, val dayCount: Int?) {
+    TODAY("Today", "TODAY", 1),
+    DAYS_7("Last 7 days", "7D", 7),
+    DAYS_30("Last 30 days", "30D", 30),
+    ALL("All time", "ALL", null)
+}
+
+data class DailyListeningStat(
+    val dayEpochStartMs: Long,
+    val label: String,
+    val durationMs: Long,
+    val playCount: Int
+)
+
+data class ShowListeningStat(
+    val podcastId: String,
+    val podcastTitle: String,
+    val totalDurationMs: Long,
+    val playCount: Int,
+    val completedCount: Int,
+    val shareFraction: Float
+)
+
+data class ListeningStats(
+    val period: StatsPeriod,
+    val totalListenedMs: Long,
+    val playCount: Int,
+    val completedCount: Int,
+    val averageSessionMs: Long,
+    val streakDays: Int,
+    val dailyBuckets: List<DailyListeningStat>,
+    val topShows: List<ShowListeningStat>
+)
+
 data class ChartRegion(val code: String, val name: String)
 
 val SUPPORTED_REGIONS = listOf(

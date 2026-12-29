@@ -3,11 +3,19 @@ package com.cadence.podcast.data.repository
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.cadence.podcast.data.domain.PlaylistOperations
+import com.cadence.podcast.data.domain.QueueOperations
+import com.cadence.podcast.data.domain.SubscriptionMatcher
 import com.cadence.podcast.data.local.BookmarkDao
 import com.cadence.podcast.data.local.BookmarkEntity
 import com.cadence.podcast.data.local.EpisodeDao
 import com.cadence.podcast.data.local.EpisodeEntity
 import com.cadence.podcast.data.local.EpisodeWithPodcastRow
+import com.cadence.podcast.data.local.PlaybackEventDao
+import com.cadence.podcast.data.local.PlaybackEventEntity
+import com.cadence.podcast.data.local.PlaylistDao
+import com.cadence.podcast.data.local.PlaylistEntity
+import com.cadence.podcast.data.local.PlaylistItemEntity
 import com.cadence.podcast.data.local.PodcastDao
 import com.cadence.podcast.data.local.PodcastEntity
 import com.cadence.podcast.data.local.QueueDao
@@ -22,6 +30,9 @@ import com.cadence.podcast.data.model.Chapter
 import com.cadence.podcast.data.model.DiscoveredPodcast
 import com.cadence.podcast.data.model.DownloadStatus
 import com.cadence.podcast.data.model.Episode
+import com.cadence.podcast.data.model.PlaybackEvent
+import com.cadence.podcast.data.model.Playlist
+import com.cadence.podcast.data.model.PlaylistWithEpisodes
 import com.cadence.podcast.data.model.Podcast
 import com.cadence.podcast.data.model.SourceConfig
 import com.cadence.podcast.data.model.SourceType
@@ -46,6 +57,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -62,6 +74,8 @@ class PodcastRepository(
     private val queueDao: QueueDao,
     private val bookmarkDao: BookmarkDao,
     private val sourceConfigDao: SourceConfigDao,
+    private val playlistDao: PlaylistDao,
+    private val playbackEventDao: PlaybackEventDao,
     val settingsStore: SettingsDataStore,
     val downloadManager: EpisodeDownloadManager
 ) {
@@ -103,6 +117,20 @@ class PodcastRepository(
     val downloadedBytesFlow: Flow<Long> =
         episodeDao.observeDownloadedBytes().map { it ?: 0L }
 
+    val playlistsWithEpisodesFlow: Flow<List<PlaylistWithEpisodes>> =
+        combine(
+            playlistDao.observeAllPlaylists(),
+            playlistDao.observeAllItems()
+        ) { playlists, _ ->
+            playlists.map { entity ->
+                val episodes = playlistDao.getEpisodesForPlaylistOnce(entity.id).map { it.toDomain() }
+                PlaylistWithEpisodes(playlist = entity.toDomain(), episodes = episodes)
+            }
+        }
+
+    val playbackEventsFlow: Flow<List<PlaybackEvent>> =
+        playbackEventDao.observeAll().map { list -> list.map { it.toDomain() } }
+
     val sourceConfigsFlow: Flow<List<SourceConfig>> =
         sourceConfigDao.observeAll().map { stored ->
             val byId = stored.associateBy { it.sourceId }
@@ -120,6 +148,15 @@ class PodcastRepository(
 
     fun observeEpisodesForPodcast(podcastId: String): Flow<List<Episode>> =
         episodeDao.observeByPodcast(podcastId).map { list -> list.map { it.toDomain() } }
+
+    fun observePlaylist(playlistId: String): Flow<Playlist?> =
+        playlistDao.observePlaylist(playlistId).map { it?.toDomain() }
+
+    fun observeEpisodesForPlaylist(playlistId: String): Flow<List<Episode>> =
+        playlistDao.observeEpisodesForPlaylist(playlistId).map { list -> list.map { it.toDomain() } }
+
+    fun observePlaylistIdsContaining(episodeId: String): Flow<Set<String>> =
+        playlistDao.observePlaylistIdsContaining(episodeId).map { it.toSet() }
 
     fun observeBookmarksForEpisode(episodeId: String): Flow<List<Bookmark>> =
         bookmarkDao.observeForEpisode(episodeId).map { list ->
@@ -245,25 +282,44 @@ class PodcastRepository(
     }
 
     suspend fun openOrPreviewDiscovered(discovered: DiscoveredPodcast): Result<Podcast> {
-        val existing = if (discovered.feedUrl.startsWith("http")) {
+        val existingByUrl = if (discovered.feedUrl.startsWith("http")) {
             podcastDao.getByFeedUrl(discovered.feedUrl)
         } else null
-        if (existing != null) {
-            return Result.success(existing.toDomain())
+        if (existingByUrl != null) {
+            if (existingByUrl.externalId.isBlank() && discovered.externalId.isNotBlank()) {
+                podcastDao.upsert(existingByUrl.copy(externalId = discovered.externalId.trim()))
+                return Result.success(existingByUrl.copy(externalId = discovered.externalId.trim()).toDomain())
+            }
+            return Result.success(existingByUrl.toDomain())
         }
+
+        val allSubs = podcastDao.getSubscribedOnce().map { it.toDomain() }
+        val matched = SubscriptionMatcher.findMatchingSubscription(discovered, allSubs)
+        if (matched != null) {
+            if (matched.externalId.isBlank() && discovered.externalId.isNotBlank()) {
+                podcastDao.upsert(matched.copy(externalId = discovered.externalId.trim()).toEntity())
+                return Result.success(matched.copy(externalId = discovered.externalId.trim()))
+            }
+            return Result.success(matched)
+        }
+
         val resolvedFeedUrl = if (discovered.feedUrl.startsWith("apple://id/")) {
             val id = discovered.feedUrl.removePrefix("apple://id/")
             appleSource.lookupFeedUrlById(id)?.feedUrl
                 ?: return Result.failure(IllegalStateException("Unable to resolve feed for ${discovered.title}"))
         } else discovered.feedUrl
 
-        val fetched = fetchAndStoreFeed(
+        val extId = discovered.externalId.trim().ifBlank {
+            SubscriptionMatcher.extractAppleChartId(discovered.feedUrl).orEmpty()
+        }
+
+        return fetchAndStoreFeed(
             feedUrl = resolvedFeedUrl,
             sourceId = discovered.sourceType.id,
             subscribe = false,
-            fallbackArtwork = discovered.artworkUrl
+            fallbackArtwork = discovered.artworkUrl,
+            externalId = extId
         )
-        return fetched
     }
 
     suspend fun subscribeToDiscovered(discovered: DiscoveredPodcast): Result<Podcast> {
@@ -280,7 +336,8 @@ class PodcastRepository(
         subscribe: Boolean,
         authUsername: String = "",
         authPassword: String = "",
-        fallbackArtwork: String = ""
+        fallbackArtwork: String = "",
+        externalId: String = ""
     ): Result<Podcast> = withContext(Dispatchers.IO) {
         try {
             val existing = podcastDao.getByFeedUrl(feedUrl)
@@ -307,6 +364,7 @@ class PodcastRepository(
             )
             val mergedPodcast = parsed.podcast.copy(
                 artworkUrl = parsed.podcast.artworkUrl.ifBlank { fallbackArtwork.ifBlank { existing?.artworkUrl.orEmpty() } },
+                externalId = existing?.externalId?.ifBlank { externalId } ?: externalId,
                 isSubscribed = existing?.isSubscribed ?: subscribe,
                 playbackSpeedOverride = existing?.playbackSpeedOverride,
                 autoDownload = existing?.autoDownload ?: false,
@@ -396,34 +454,161 @@ class PodcastRepository(
 
     suspend fun addToQueue(episodeId: String, playNext: Boolean = false) {
         val current = queueDao.getQueueItemsOnce()
-        if (current.any { it.episodeId == episodeId } && !playNext) return
-        val filtered = current.filterNot { it.episodeId == episodeId }
-        val updated = if (playNext) {
-            listOf(QueueItemEntity(episodeId, 0, System.currentTimeMillis())) + filtered
-        } else {
-            filtered + QueueItemEntity(episodeId, filtered.size, System.currentTimeMillis())
-        }
+        val updatedIds = QueueOperations.add(current.map { it.episodeId }, episodeId, playNext)
+        val byId = current.associateBy { it.episodeId }
+        val now = System.currentTimeMillis()
         queueDao.clear()
-        queueDao.upsertAll(updated.mapIndexed { idx, item -> item.copy(position = idx) })
+        queueDao.upsertAll(
+            updatedIds.mapIndexed { idx, id ->
+                byId[id]?.copy(position = idx) ?: QueueItemEntity(id, idx, now)
+            }
+        )
     }
 
     suspend fun removeFromQueue(episodeId: String) {
         queueDao.remove(episodeId)
     }
 
-    suspend fun moveQueueItem(fromIndex: Int, toIndex: Int) {
-        val items = queueDao.getQueueItemsOnce().toMutableList()
-        if (fromIndex !in items.indices || toIndex !in items.indices) return
-        val moved = items.removeAt(fromIndex)
-        items.add(toIndex, moved)
+    suspend fun clearQueue() {
         queueDao.clear()
-        queueDao.upsertAll(items.mapIndexed { idx, item -> item.copy(position = idx) })
+    }
+
+    suspend fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val items = queueDao.getQueueItemsOnce()
+        val updatedIds = QueueOperations.move(items.map { it.episodeId }, fromIndex, toIndex)
+        if (updatedIds == items.map { it.episodeId }) return
+        val byId = items.associateBy { it.episodeId }
+        queueDao.clear()
+        queueDao.upsertAll(updatedIds.mapIndexedNotNull { idx, id -> byId[id]?.copy(position = idx) })
+    }
+
+    suspend fun enqueueEpisodes(episodes: List<Episode>, replace: Boolean = false): Int {
+        if (episodes.isEmpty()) return 0
+        val current = queueDao.getQueueItemsOnce()
+        val targetIds = episodes.map { it.id }
+        val updatedIds = QueueOperations.enqueuePlaylist(
+            currentQueueIds = current.map { it.episodeId },
+            playlistEpisodeIds = targetIds,
+            replace = replace
+        )
+        val byId = current.associateBy { it.episodeId }
+        val now = System.currentTimeMillis()
+        queueDao.clear()
+        queueDao.upsertAll(
+            updatedIds.mapIndexed { idx, id ->
+                byId[id]?.copy(position = idx) ?: QueueItemEntity(id, idx, now)
+            }
+        )
+        return if (replace) updatedIds.size else (updatedIds.size - current.size).coerceAtLeast(0)
     }
 
     suspend fun popNextInQueue(currentEpisodeId: String): Episode? {
         queueDao.remove(currentEpisodeId)
         val nextItem = queueDao.getQueueItemsOnce().firstOrNull() ?: return null
         return episodeDao.getByIdWithPodcast(nextItem.episodeId)?.toDomain()
+    }
+
+    suspend fun createPlaylist(name: String, description: String = ""): Playlist? {
+        val cleanName = PlaylistOperations.sanitizeName(name) ?: return null
+        val cleanDesc = PlaylistOperations.sanitizeDescription(description)
+        val now = System.currentTimeMillis()
+        val entity = PlaylistEntity(
+            id = UUID.randomUUID().toString(),
+            name = cleanName,
+            description = cleanDesc,
+            createdAtMs = now,
+            updatedAtMs = now
+        )
+        playlistDao.upsertPlaylist(entity)
+        return entity.toDomain()
+    }
+
+    suspend fun renamePlaylist(playlistId: String, name: String, description: String = ""): Boolean {
+        val cleanName = PlaylistOperations.sanitizeName(name) ?: return false
+        val cleanDesc = PlaylistOperations.sanitizeDescription(description)
+        playlistDao.updatePlaylistMeta(playlistId, cleanName, cleanDesc, System.currentTimeMillis())
+        return true
+    }
+
+    suspend fun deletePlaylist(playlistId: String) {
+        playlistDao.deletePlaylist(playlistId)
+    }
+
+    suspend fun addEpisodeToPlaylist(playlistId: String, episodeId: String) {
+        val current = playlistDao.getItemsOnce(playlistId)
+        if (current.any { it.episodeId == episodeId }) return
+        val nextPos = (playlistDao.maxItemPosition(playlistId) ?: -1) + 1
+        val now = System.currentTimeMillis()
+        playlistDao.insertItemIgnore(
+            PlaylistItemEntity(
+                playlistId = playlistId,
+                episodeId = episodeId,
+                position = nextPos,
+                addedAtMs = now
+            )
+        )
+        playlistDao.touchPlaylist(playlistId, now)
+    }
+
+    suspend fun removeEpisodeFromPlaylist(playlistId: String, episodeId: String) {
+        playlistDao.removeItem(playlistId, episodeId)
+        val remaining = playlistDao.getItemsOnce(playlistId)
+        playlistDao.clearItems(playlistId)
+        playlistDao.upsertItems(remaining.mapIndexed { idx, item -> item.copy(position = idx) })
+        playlistDao.touchPlaylist(playlistId, System.currentTimeMillis())
+    }
+
+    suspend fun movePlaylistItem(playlistId: String, fromIndex: Int, toIndex: Int) {
+        val items = playlistDao.getItemsOnce(playlistId)
+        val oldIds = items.map { it.episodeId }
+        val newIds = PlaylistOperations.reorder(oldIds, fromIndex, toIndex)
+        if (newIds == oldIds) return
+        val byId = items.associateBy { it.episodeId }
+        playlistDao.clearItems(playlistId)
+        playlistDao.upsertItems(newIds.mapIndexedNotNull { idx, id -> byId[id]?.copy(position = idx) })
+        playlistDao.touchPlaylist(playlistId, System.currentTimeMillis())
+    }
+
+    suspend fun queuePlaylist(playlistId: String, replace: Boolean = false): List<Episode> {
+        val episodes = playlistDao.getEpisodesForPlaylistOnce(playlistId).map { it.toDomain() }
+        if (episodes.isNotEmpty()) {
+            enqueueEpisodes(episodes, replace = replace)
+        }
+        return episodes
+    }
+
+    suspend fun queueFavourites(replace: Boolean = false): List<Episode> {
+        val favs = episodeDao.observeSaved().first().map { it.toDomain() }
+        if (favs.isNotEmpty()) {
+            enqueueEpisodes(favs, replace = replace)
+        }
+        return favs
+    }
+
+    suspend fun recordListeningEvent(
+        episodeId: String,
+        durationListenedMs: Long,
+        completed: Boolean,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        val safeDur = durationListenedMs.coerceAtLeast(0L)
+        if (safeDur == 0L && !completed) return
+        val row = episodeDao.getByIdWithPodcast(episodeId) ?: return
+        playbackEventDao.insert(
+            PlaybackEventEntity(
+                id = UUID.randomUUID().toString(),
+                episodeId = row.id,
+                podcastId = row.podcastId,
+                podcastTitle = row.podcastTitle,
+                durationListenedMs = safeDur,
+                completed = completed,
+                timestampMs = timestampMs
+            )
+        )
+    }
+
+    suspend fun clearPlaybackStats() {
+        playbackEventDao.clearAll()
     }
 
     suspend fun addBookmark(episodeId: String, positionMs: Long, note: String) {
@@ -671,4 +856,22 @@ private fun SourceConfigEntity.toDomain(type: SourceType) = SourceConfig(
     userId = userId,
     serverUrl = serverUrl,
     lastSyncMs = lastSyncMs
+)
+
+private fun PlaylistEntity.toDomain() = Playlist(
+    id = id,
+    name = name,
+    description = description,
+    createdAtMs = createdAtMs,
+    updatedAtMs = updatedAtMs
+)
+
+private fun PlaybackEventEntity.toDomain() = PlaybackEvent(
+    id = id,
+    episodeId = episodeId,
+    podcastId = podcastId,
+    podcastTitle = podcastTitle,
+    durationListenedMs = durationListenedMs,
+    completed = completed,
+    timestampMs = timestampMs
 )

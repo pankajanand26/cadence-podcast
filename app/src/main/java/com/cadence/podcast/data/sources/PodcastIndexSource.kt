@@ -56,29 +56,7 @@ class PodcastIndexSource(private val client: OkHttpClient) : PodcastSourceAdapte
             val body = client.newCall(req).execute().use { res ->
                 if (res.isSuccessful) res.body?.string() else null
             } ?: return emptyList()
-            val feeds = JSONObject(body).optJSONArray("feeds") ?: return emptyList()
-            buildList {
-                for (i in 0 until feeds.length()) {
-                    val obj = feeds.optJSONObject(i) ?: continue
-                    val feedUrl = obj.optString("url")
-                    val title = obj.optString("title")
-                    if (feedUrl.isBlank() || title.isBlank()) continue
-                    add(
-                        DiscoveredPodcast(
-                            title = title,
-                            author = obj.optString("author"),
-                            feedUrl = feedUrl,
-                            artworkUrl = obj.optString("artwork").ifBlank { obj.optString("image") },
-                            description = obj.optString("description"),
-                            genre = "Podcast Index",
-                            sourceType = SourceType.PODCAST_INDEX,
-                            externalId = obj.optString("id"),
-                            websiteUrl = obj.optString("link"),
-                            episodeCount = obj.optInt("episodeCount").takeIf { it > 0 }
-                        )
-                    )
-                }
-            }
+            parseFeedsJson(body)
         } catch (_: Exception) {
             emptyList()
         }
@@ -89,6 +67,36 @@ class PodcastIndexSource(private val client: OkHttpClient) : PodcastSourceAdapte
             val payload = apiKey.trim() + apiSecret.trim() + epochSeconds
             val digest = MessageDigest.getInstance("SHA-1").digest(payload.toByteArray(Charsets.UTF_8))
             return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        internal fun parseFeedsJson(body: String): List<DiscoveredPodcast> {
+            return try {
+                val feeds = JSONObject(body).optJSONArray("feeds") ?: return emptyList()
+                buildList {
+                    for (i in 0 until feeds.length()) {
+                        val obj = feeds.optJSONObject(i) ?: continue
+                        val feedUrl = obj.optString("url")
+                        val title = obj.optString("title")
+                        if (feedUrl.isBlank() || title.isBlank()) continue
+                        add(
+                            DiscoveredPodcast(
+                                title = title,
+                                author = obj.optString("author"),
+                                feedUrl = feedUrl,
+                                artworkUrl = obj.optString("artwork").ifBlank { obj.optString("image") },
+                                description = obj.optString("description"),
+                                genre = "Podcast Index",
+                                sourceType = SourceType.PODCAST_INDEX,
+                                externalId = obj.optString("id"),
+                                websiteUrl = obj.optString("link"),
+                                episodeCount = obj.optInt("episodeCount").takeIf { it > 0 }
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
     }
 }

@@ -29,7 +29,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -556,5 +559,267 @@ fun EmptyStateMessage(
                 )
             }
         }
+    }
+}
+
+/**
+ * Tactile floating hardware transport cluster pinned near the bottom-right corner:
+ * one-thumb Previous, Start/Play/Pause (Electric Volt), and Next controls.
+ */
+@Composable
+fun BottomRightTransportCluster(
+    isPlaying: Boolean,
+    hasLoadedEpisode: Boolean,
+    onPrevious: () -> Unit,
+    onStartOrTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalCadencePalette.current
+    val shellBg = if (palette.isDark) Color(0xFF1A1A18) else Color(0xFF111111)
+    val shellBorder = if (palette.isDark) Color(0xFF333330) else Color(0xFF111111)
+    val iconColor = Color(0xFFF5F5F0)
+
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(shellBg)
+            .border(1.dp, shellBorder, CircleShape)
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onPrevious),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.SkipPrevious,
+                contentDescription = "Previous episode",
+                tint = iconColor,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(palette.volt)
+                .clickable(onClick = onStartOrTogglePlay),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = when {
+                    isPlaying -> "Pause"
+                    hasLoadedEpisode -> "Play"
+                    else -> "Start playback"
+                },
+                tint = palette.onVolt,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onNext),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.SkipNext,
+                contentDescription = "Next episode",
+                tint = iconColor,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun CreateEditPlaylistDialog(
+    title: String,
+    confirmLabel: String,
+    initialName: String = "",
+    initialDescription: String = "",
+    onDismiss: () -> Unit,
+    onConfirm: (name: String, description: String) -> Unit
+) {
+    val palette = LocalCadencePalette.current
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    var description by remember(initialDescription) { mutableStateOf(initialDescription) }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(10.dp),
+        title = {
+            Text(
+                text = title.uppercase(),
+                style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.signalRed)
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Playlist name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                androidx.compose.material3.OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Description (optional)") },
+                    maxLines = 2,
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (name.isNotBlank()) palette.volt else palette.keySurface)
+                    .clickable(enabled = name.isNotBlank()) {
+                        onConfirm(name.trim(), description.trim())
+                    }
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = confirmLabel.uppercase(),
+                    style = MonoStyle.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = if (name.isNotBlank()) palette.onVolt else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                )
+            }
+        },
+        dismissButton = {
+            Text(
+                text = "CANCEL",
+                style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+                modifier = Modifier
+                    .clickable(onClick = onDismiss)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        }
+    )
+}
+
+@androidx.compose.material3.ExperimentalMaterial3Api
+@Composable
+fun PlaylistPickerSheet(
+    episode: Episode,
+    playlists: List<com.cadence.podcast.data.model.PlaylistWithEpisodes>,
+    onToggleInPlaylist: (playlistId: String, currentlyIn: Boolean) -> Unit,
+    onCreatePlaylistWithEpisode: (name: String, description: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalCadencePalette.current
+    var showCreate by remember { mutableStateOf(false) }
+
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 10.dp)
+        ) {
+            Text("ADD TO PLAYLIST", style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.signalRed))
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(episode.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(modifier = Modifier.height(14.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(palette.volt)
+                    .clickable { showCreate = true }
+                    .padding(vertical = 11.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "+ NEW PLAYLIST",
+                    style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt)
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(thickness = 1.dp, color = palette.hairline)
+
+            if (playlists.isEmpty()) {
+                Text(
+                    text = "No playlists yet. Create one above to organize episodes.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 20.dp)
+                )
+            } else {
+                playlists.forEach { pwe ->
+                    val included = pwe.episodes.any { it.id == episode.id }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleInPlaylist(pwe.playlist.id, included) }
+                            .padding(vertical = 13.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = pwe.playlist.name,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${pwe.episodeCount} EPISODES",
+                                style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (included) palette.volt else palette.keySurface)
+                                .border(1.dp, if (included) palette.onVolt else palette.hairline, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = if (included) "✓ ADDED" else "+ ADD",
+                                style = MonoStyle.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (included) palette.onVolt else MaterialTheme.colorScheme.onBackground
+                                )
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = palette.hairline)
+                }
+            }
+            Spacer(modifier = Modifier.height(22.dp))
+        }
+    }
+
+    if (showCreate) {
+        CreateEditPlaylistDialog(
+            title = "New Playlist",
+            confirmLabel = "Create & Add",
+            onDismiss = { showCreate = false },
+            onConfirm = { name, desc ->
+                showCreate = false
+                onCreatePlaylistWithEpisode(name, desc)
+            }
+        )
     }
 }

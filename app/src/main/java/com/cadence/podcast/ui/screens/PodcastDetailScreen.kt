@@ -60,6 +60,7 @@ fun PodcastDetailScreen(
     onSetAutoDownload: (String, Boolean) -> Unit,
     onPlayEpisode: (Episode) -> Unit,
     onQueueEpisode: (Episode) -> Unit,
+    onAddEpisodeToPlaylist: (Episode) -> Unit,
     onDownloadEpisode: (Episode) -> Unit,
     onTogglePlayed: (Episode) -> Unit,
     onToggleSaved: (Episode) -> Unit,
@@ -67,6 +68,7 @@ fun PodcastDetailScreen(
 ) {
     val palette = LocalCadencePalette.current
     var showMenu by remember { mutableStateOf(false) }
+    var sheetEpisode by remember { mutableStateOf<Episode?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -163,10 +165,44 @@ fun PodcastDetailScreen(
                 isCurrent = isCurrent,
                 isPlaying = isCurrent && isPlaying,
                 onLoadClick = { onPlayEpisode(ep) },
-                onOpenDetails = { onPlayEpisode(ep) }
+                onOpenDetails = { sheetEpisode = ep }
             )
         }
-        item { Spacer(modifier = Modifier.height(96.dp)) }
+        item { Spacer(modifier = Modifier.height(144.dp)) }
+    }
+
+    sheetEpisode?.let { ep ->
+        ModalBottomSheet(
+            onDismissRequest = { sheetEpisode = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 10.dp)
+            ) {
+                Text(ep.podcastTitle.uppercase(), style = MonoStyle.copy(color = palette.signalRed))
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(ep.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider(thickness = 1.dp, color = palette.hairline)
+                DetailActionLine("LOAD & PLAY") { onPlayEpisode(ep); sheetEpisode = null }
+                DetailActionLine("PLAY NEXT") { onQueueEpisode(ep); sheetEpisode = null }
+                DetailActionLine("ADD TO PLAYLIST") { onAddEpisodeToPlaylist(ep); sheetEpisode = null }
+                DetailActionLine(if (ep.isSaved) "REMOVE FAVOURITE" else "ADD TO FAVOURITES") {
+                    onToggleSaved(ep); sheetEpisode = null
+                }
+                DetailActionLine(
+                    if (ep.downloadStatus == com.cadence.podcast.data.model.DownloadStatus.DOWNLOADED) "REMOVE OFFLINE" else "DOWNLOAD OFFLINE"
+                ) { onDownloadEpisode(ep); sheetEpisode = null }
+                DetailActionLine(if (ep.isPlayed) "MARK UNPLAYED" else "MARK DONE") {
+                    onTogglePlayed(ep); sheetEpisode = null
+                }
+                Spacer(modifier = Modifier.height(22.dp))
+            }
+        }
     }
 
     if (showMenu && podcast != null) {
@@ -212,4 +248,20 @@ fun PodcastDetailScreen(
             }
         }
     }
+}
+
+@Composable
+private fun DetailActionLine(label: String, onClick: () -> Unit) {
+    val palette = LocalCadencePalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground))
+        Text("→", style = MonoStyle.copy(color = palette.signalRed))
+    }
+    HorizontalDivider(thickness = 1.dp, color = palette.hairline)
 }

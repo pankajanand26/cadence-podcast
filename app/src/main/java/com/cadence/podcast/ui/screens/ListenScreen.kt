@@ -81,6 +81,10 @@ fun ListenScreen(
     onToggleVoiceBoost: () -> Unit,
     onExpandStudio: () -> Unit,
     onQueueEpisode: (Episode) -> Unit,
+    onRemoveFromQueue: (String) -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit,
+    onClearQueue: () -> Unit,
+    onAddEpisodeToPlaylist: (Episode) -> Unit,
     onDownloadEpisode: (Episode) -> Unit,
     onTogglePlayed: (Episode) -> Unit,
     onToggleSaved: (Episode) -> Unit,
@@ -328,16 +332,28 @@ fun ListenScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "UP NEXT TIMELINE",
+                    text = if (queue.isNotEmpty()) "QUEUE (${queue.size}) · UP NEXT" else "UP NEXT TIMELINE",
                     style = MonoStyle.copy(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 )
-                Text(
-                    text = "${orderedFeed.size} ITEMS",
-                    style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (queue.isNotEmpty()) {
+                        Text(
+                            text = "CLEAR QUEUE",
+                            style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable(onClick = onClearQueue)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = "${orderedFeed.size} ITEMS",
+                        style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    )
+                }
             }
             HorizontalDivider(
                 modifier = Modifier.padding(horizontal = 20.dp),
@@ -346,7 +362,7 @@ fun ListenScreen(
             )
         }
 
-        if (!hasSubscriptions) {
+        if (!hasSubscriptions && queue.isEmpty()) {
             item {
                 EmptyStateMessage(
                     title = "Deck is empty",
@@ -365,8 +381,10 @@ fun ListenScreen(
                 )
             }
         } else {
+            val queueIds = queue.map { it.id }.toSet()
             itemsIndexed(orderedFeed, key = { _, ep -> ep.id }) { idx, ep ->
                 val isCurrent = playbackState.currentEpisode?.id == ep.id
+                val queueIndex = if (ep.id in queueIds) queue.indexOfFirst { it.id == ep.id } else -1
                 TimelineEpisodeRow(
                     index = idx,
                     episode = ep,
@@ -375,12 +393,56 @@ fun ListenScreen(
                     onLoadClick = { onPlayEpisode(ep) },
                     onOpenDetails = { sheetEpisode = ep }
                 )
+                if (queueIndex >= 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(palette.keySurface.copy(alpha = 0.55f))
+                            .padding(horizontal = 20.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "QUEUED #${queueIndex + 1}",
+                            style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = "▲",
+                                style = MonoStyle.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (queueIndex > 0) MaterialTheme.colorScheme.onBackground else palette.hairline
+                                ),
+                                modifier = Modifier.clickable(enabled = queueIndex > 0) {
+                                    onMoveQueueItem(queueIndex, queueIndex - 1)
+                                }
+                            )
+                            Text(
+                                text = "▼",
+                                style = MonoStyle.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (queueIndex < queue.lastIndex) MaterialTheme.colorScheme.onBackground else palette.hairline
+                                ),
+                                modifier = Modifier.clickable(enabled = queueIndex < queue.lastIndex) {
+                                    onMoveQueueItem(queueIndex, queueIndex + 1)
+                                }
+                            )
+                            Text(
+                                text = "REMOVE",
+                                style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.signalRed),
+                                modifier = Modifier.clickable { onRemoveFromQueue(ep.id) }
+                            )
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 1.dp, color = palette.hairline)
+                }
             }
         }
-        item { Spacer(modifier = Modifier.height(96.dp)) }
+        item { Spacer(modifier = Modifier.height(144.dp)) }
     }
 
     sheetEpisode?.let { ep ->
+        val isQueued = queue.any { it.id == ep.id }
         ModalBottomSheet(
             onDismissRequest = { sheetEpisode = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -403,12 +465,16 @@ fun ListenScreen(
                 Spacer(modifier = Modifier.height(18.dp))
                 HorizontalDivider(thickness = 1.dp, color = palette.hairline)
                 ActionLine("LOAD & PLAY") { onPlayEpisode(ep); sheetEpisode = null }
-                ActionLine("PLAY NEXT") { onQueueEpisode(ep); sheetEpisode = null }
+                ActionLine(if (isQueued) "REMOVE FROM QUEUE" else "PLAY NEXT") {
+                    if (isQueued) onRemoveFromQueue(ep.id) else onQueueEpisode(ep)
+                    sheetEpisode = null
+                }
+                ActionLine("ADD TO PLAYLIST") { onAddEpisodeToPlaylist(ep); sheetEpisode = null }
+                ActionLine(if (ep.isSaved) "REMOVE FAVOURITE" else "ADD TO FAVOURITES") {
+                    onToggleSaved(ep); sheetEpisode = null
+                }
                 ActionLine(if (ep.downloadStatus == DownloadStatus.DOWNLOADED) "REMOVE OFFLINE" else "DOWNLOAD OFFLINE") {
                     onDownloadEpisode(ep); sheetEpisode = null
-                }
-                ActionLine(if (ep.isSaved) "REMOVE BOOKMARK" else "SAVE FOR LATER") {
-                    onToggleSaved(ep); sheetEpisode = null
                 }
                 ActionLine(if (ep.isPlayed) "MARK UNPLAYED" else "MARK DONE") {
                     onTogglePlayed(ep); sheetEpisode = null

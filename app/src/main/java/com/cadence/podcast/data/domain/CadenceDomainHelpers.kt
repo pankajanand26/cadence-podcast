@@ -1,0 +1,379 @@
+package com.cadence.podcast.data.domain
+
+import com.cadence.podcast.data.model.DailyListeningStat
+import com.cadence.podcast.data.model.DiscoveredPodcast
+import com.cadence.podcast.data.model.ListeningStats
+import com.cadence.podcast.data.model.PlaybackEvent
+import com.cadence.podcast.data.model.Podcast
+import com.cadence.podcast.data.model.ShowListeningStat
+import com.cadence.podcast.data.model.StatsPeriod
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.TextStyle
+import java.util.Locale
+
+/**
+ * Pure-Kotlin matching engine that determines whether a discovered podcast
+ * (including lazy Apple Top Chart entries with `apple://id/{id}` URLs) is already subscribed.
+ */
+object SubscriptionMatcher {
+
+    fun normalizeFeedUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        val lower = trimmed.lowercase(Locale.US)
+        val withoutScheme = when {
+            lower.startsWith("https://") -> lower.removePrefix("https://")
+            lower.startsWith("http://") -> lower.removePrefix("http://")
+            lower.startsWith("feed://") -> lower.removePrefix("feed://")
+            lower.startsWith("podcast://") -> lower.removePrefix("podcast://")
+            else -> lower
+        }
+        val withoutFragment = withoutFragment(withoutScheme)
+        val withoutDefaultPort = withoutFragment
+            .replace(":443/", "/")
+            .replace(":80/", "/")
+        return withoutDefaultPort.trimEnd('/')
+    }
+
+    private fun withoutFragment(url: String): String {
+        val hashIdx = url.indexOf('#')
+        return if (hashIdx >= 0) url.substring(0, hashIdx) else url
+    }
+
+    fun normalizeText(value: String): String {
+        return value
+            .lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+    }
+
+    fun extractAppleChartId(feedUrl: String): String? {
+        val trimmed = feedUrl.trim()
+        if (!trimmed.startsWith("apple://id/", ignoreCase = true)) return null
+        return trimmed.substring(11).takeWhile { it.isDigit() }.takeIf { it.isNotBlank() }
+    }
+
+    fun findMatchingSubscription(
+        discovered: DiscoveredPodcast,
+        subscribedPodcasts: List<Podcast>
+    ): Podcast? {
+        val activeSubs = subscribedPodcasts.filter { it.isSubscribed }
+        if (activeSubs.isEmpty()) return null
+
+        val discoveredNormUrl = normalizeFeedUrl(discovered.feedUrl)
+        val isLazyApple = discovered.feedUrl.startsWith("apple://id/", ignoreCase = true)
+
+        // 1. Direct normalized feed URL match (skip placeholder apple://id/ URLs against real feeds)
+        if (!isLazyApple && discoveredNormUrl.isNotBlank()) {
+            activeSubs.firstOrNull { normalizeFeedUrl(it.feedUrl) == discoveredNormUrl }?.let { return it }
+        }
+
+        // 2. External ID match (crucial for Apple Top Charts lazy entries)
+        val discoveredExtId = discovered.externalId.trim().ifBlank {
+            extractAppleChartId(discovered.feedUrl).orEmpty()
+        }
+        if (discoveredExtId.isNotBlank()) {
+            activeSubs.firstOrNull {
+                it.externalId.isNotBlank() && it.externalId.trim() == discoveredExtId
+            }?.let { return it }
+        }
+
+        // 3. Normalized title + author fallback (handles redirects or feeds subscribed before externalId was saved)
+        val dTitle = normalizeText(discovered.title)
+        val dAuthor = normalizeText(discovered.author)
+        if (dTitle.isNotBlank() && dAuthor.isNotBlank()) {
+            activeSubs.firstOrNull {
+                normalizeText(it.title) == dTitle && normalizeText(it.author) == dAuthor
+            }?.let { return it }
+        }
+
+        // 4. Title-only fallback when author is blank on one side
+        if (dTitle.isNotBlank() && dAuthor.isBlank()) {
+            val matches = activeSubs.filter { normalizeText(it.title) == dTitle }
+            if (matches.size == 1) return matches.first()
+        }
+
+        return null
+    }
+
+    fun isSubscribed(
+        discovered: DiscoveredPodcast,
+        subscribedPodcasts: List<Podcast>
+    ): Boolean = findMatchingSubscription(discovered, subscribedPodcasts) != null
+}
+
+/**
+ * Pure list transformations for Up Next queue operations and transport navigation.
+ */
+object QueueOperations {
+
+    fun add(currentQueueIds: List<String>, episodeId: String, playNext: Boolean = false): List<String> {
+        if (episodeId.isBlank()) return currentQueueIds
+        if (!playNext && episodeId in currentQueueIds) return currentQueueIds
+        val without = currentQueueIds.filterNot { it == episodeId }
+        return if (playNext) {
+            listOf(episodeId) + without
+        } else {
+            without + episodeId
+        }
+    }
+
+    fun remove(currentQueueIds: List<String>, episodeId: String): List<String> =
+        currentQueueIds.filterNot { it == episodeId }
+
+    fun move(currentQueueIds: List<String>, fromIndex: Int, toIndex: Int): List<String> {
+        if (fromIndex !in currentQueueIds.indices || toIndex !in currentQueueIds.indices) {
+            return currentQueueIds
+        }
+        if (fromIndex == toIndex) return currentQueueIds
+        val mutable = currentQueueIds.toMutableList()
+        val item = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, item)
+        return mutable
+    }
+
+    fun moveUp(currentQueueIds: List<String>, index: Int): List<String> =
+        if (index > 0) move(currentQueueIds, index, index - 1) else currentQueueIds
+
+    fun moveDown(currentQueueIds: List<String>, index: Int): List<String> =
+        if (index in 0 until currentQueueIds.lastIndex) move(currentQueueIds, index, index + 1) else currentQueueIds
+
+    fun clear(): List<String> = emptyList()
+
+    fun enqueuePlaylist(
+        currentQueueIds: List<String>,
+        playlistEpisodeIds: List<String>,
+        replace: Boolean = false
+    ): List<String> {
+        val uniquePlaylist = playlistEpisodeIds.filter { it.isNotBlank() }.distinct()
+        if (replace) return uniquePlaylist
+        val existing = currentQueueIds.toMutableSet()
+        val toAppend = uniquePlaylist.filter { existing.add(it) }
+        return currentQueueIds + toAppend
+    }
+
+    fun nextAfter(
+        queueIds: List<String>,
+        currentEpisodeId: String?,
+        fallbackOrderedIds: List<String> = emptyList()
+    ): String? {
+        val combined = (queueIds + fallbackOrderedIds.filterNot { it in queueIds }).distinct()
+        if (combined.isEmpty()) return null
+        if (currentEpisodeId == null) return combined.first()
+        val idx = combined.indexOf(currentEpisodeId)
+        return when {
+            idx >= 0 && idx + 1 < combined.size -> combined[idx + 1]
+            idx == -1 -> combined.first()
+            else -> null
+        }
+    }
+
+    fun previousBefore(
+        historyStack: List<String>,
+        currentEpisodeId: String?,
+        orderedIds: List<String> = emptyList()
+    ): String? {
+        val fromHistory = historyStack.lastOrNull { it != currentEpisodeId }
+        if (fromHistory != null) return fromHistory
+        if (orderedIds.isEmpty()) return null
+        if (currentEpisodeId == null) return orderedIds.first()
+        val idx = orderedIds.indexOf(currentEpisodeId)
+        return if (idx > 0) orderedIds[idx - 1] else null
+    }
+}
+
+/**
+ * Pure validation and ordering helpers for Playlist management.
+ */
+object PlaylistOperations {
+    const val MAX_NAME_LENGTH = 60
+    const val MAX_DESCRIPTION_LENGTH = 240
+
+    fun sanitizeName(raw: String): String? {
+        val trimmed = raw.trim().replace(Regex("\\s+"), " ")
+        if (trimmed.isBlank()) return null
+        return trimmed.take(MAX_NAME_LENGTH)
+    }
+
+    fun sanitizeDescription(raw: String): String =
+        raw.trim().take(MAX_DESCRIPTION_LENGTH)
+
+    fun addEpisode(currentIds: List<String>, episodeId: String): List<String> {
+        if (episodeId.isBlank() || episodeId in currentIds) return currentIds
+        return currentIds + episodeId
+    }
+
+    fun removeEpisode(currentIds: List<String>, episodeId: String): List<String> =
+        currentIds.filterNot { it == episodeId }
+
+    fun reorder(currentIds: List<String>, fromIndex: Int, toIndex: Int): List<String> =
+        QueueOperations.move(currentIds, fromIndex, toIndex)
+
+    fun moveUp(currentIds: List<String>, index: Int): List<String> =
+        QueueOperations.moveUp(currentIds, index)
+
+    fun moveDown(currentIds: List<String>, index: Int): List<String> =
+        QueueOperations.moveDown(currentIds, index)
+}
+
+/**
+ * Pure listening analytics engine computing totals, sessions, completions, streaks,
+ * daily bar-chart buckets, and top shows across TODAY / 7D / 30D / ALL.
+ */
+object ListeningStatsCalculator {
+
+    private const val DAY_MS = 86_400_000L
+
+    fun calculate(
+        events: List<PlaybackEvent>,
+        period: StatsPeriod,
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): ListeningStats {
+        val sanitized = events.mapNotNull { ev ->
+            val dur = ev.durationListenedMs.coerceAtLeast(0L)
+            if (dur == 0L && !ev.completed) null else ev.copy(durationListenedMs = dur)
+        }
+
+        val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+        val cutoffMs: Long? = when (period) {
+            StatsPeriod.TODAY -> today.atStartOfDay(zoneId).toInstant().toEpochMilli()
+            StatsPeriod.DAYS_7 -> today.minusDays(6).atStartOfDay(zoneId).toInstant().toEpochMilli()
+            StatsPeriod.DAYS_30 -> today.minusDays(29).atStartOfDay(zoneId).toInstant().toEpochMilli()
+            StatsPeriod.ALL -> null
+        }
+
+        val filtered = if (cutoffMs == null) {
+            sanitized
+        } else {
+            sanitized.filter { it.timestampMs in cutoffMs..nowMs }
+        }
+
+        val totalMs = filtered.sumOf { it.durationListenedMs }
+        val playCount = filtered.size
+        val completedCount = filtered.count { it.completed }
+        val avgSessionMs = if (playCount > 0) totalMs / playCount else 0L
+        val streakDays = computeStreakDays(sanitized, today, zoneId)
+        val dailyBuckets = buildDailyBuckets(filtered, period, today, zoneId)
+        val topShows = buildTopShows(filtered, totalMs)
+
+        return ListeningStats(
+            period = period,
+            totalListenedMs = totalMs,
+            playCount = playCount,
+            completedCount = completedCount,
+            averageSessionMs = avgSessionMs,
+            streakDays = streakDays,
+            dailyBuckets = dailyBuckets,
+            topShows = topShows
+        )
+    }
+
+    internal fun computeStreakDays(
+        allEvents: List<PlaybackEvent>,
+        today: LocalDate,
+        zoneId: ZoneId
+    ): Int {
+        if (allEvents.isEmpty()) return 0
+        val activeDays = allEvents
+            .filter { it.durationListenedMs > 0L || it.completed }
+            .map { Instant.ofEpochMilli(it.timestampMs).atZone(zoneId).toLocalDate() }
+            .toSet()
+
+        var cursor = if (today in activeDays) {
+            today
+        } else if (today.minusDays(1) in activeDays) {
+            today.minusDays(1)
+        } else {
+            return 0
+        }
+
+        var streak = 0
+        while (cursor in activeDays) {
+            streak++
+            cursor = cursor.minusDays(1)
+        }
+        return streak
+    }
+
+    private fun buildDailyBuckets(
+        events: List<PlaybackEvent>,
+        period: StatsPeriod,
+        today: LocalDate,
+        zoneId: ZoneId
+    ): List<DailyListeningStat> {
+        val byDay = events.groupBy {
+            Instant.ofEpochMilli(it.timestampMs).atZone(zoneId).toLocalDate()
+        }
+
+        val dates: List<LocalDate> = when (period) {
+            StatsPeriod.TODAY -> listOf(today)
+            StatsPeriod.DAYS_7 -> (6 downTo 0).map { today.minusDays(it.toLong()) }
+            StatsPeriod.DAYS_30 -> (29 downTo 0).map { today.minusDays(it.toLong()) }
+            StatsPeriod.ALL -> {
+                if (byDay.isEmpty()) {
+                    (6 downTo 0).map { today.minusDays(it.toLong()) }
+                } else {
+                    val earliest = byDay.keys.minOrNull() ?: today
+                    val spanDays = ((today.toEpochDay() - earliest.toEpochDay()).coerceIn(0L, 13L)).toInt()
+                    val count = maxOf(7, spanDays + 1)
+                    (count - 1 downTo 0).map { today.minusDays(it.toLong()) }
+                }
+            }
+        }
+
+        return dates.map { date ->
+            val dayEvents = byDay[date].orEmpty()
+            val label = when (period) {
+                StatsPeriod.TODAY -> "TODAY"
+                StatsPeriod.DAYS_7 -> date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.US).uppercase(Locale.US)
+                else -> "${date.dayOfMonth}"
+            }
+            DailyListeningStat(
+                dayEpochStartMs = date.atStartOfDay(zoneId).toInstant().toEpochMilli(),
+                label = label,
+                durationMs = dayEvents.sumOf { it.durationListenedMs },
+                playCount = dayEvents.size
+            )
+        }
+    }
+
+    private fun buildTopShows(
+        events: List<PlaybackEvent>,
+        totalMs: Long
+    ): List<ShowListeningStat> {
+        if (events.isEmpty()) return emptyList()
+        return events.groupBy { it.podcastId }
+            .map { (podcastId, showEvents) ->
+                val showMs = showEvents.sumOf { it.durationListenedMs }
+                val share = if (totalMs > 0L) (showMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f) else 0f
+                ShowListeningStat(
+                    podcastId = podcastId,
+                    podcastTitle = showEvents.first().podcastTitle.ifBlank { "Unknown Show" },
+                    totalDurationMs = showMs,
+                    playCount = showEvents.size,
+                    completedCount = showEvents.count { it.completed },
+                    shareFraction = share
+                )
+            }
+            .sortedWith(compareByDescending<ShowListeningStat> { it.totalDurationMs }.thenByDescending { it.playCount })
+    }
+
+    fun formatDurationReadable(ms: Long): String {
+        val safe = ms.coerceAtLeast(0L)
+        val totalMinutes = safe / 60_000L
+        val hours = totalMinutes / 60L
+        val minutes = totalMinutes % 60L
+        val seconds = (safe / 1_000L) % 60L
+        return when {
+            hours > 0L -> "${hours}h ${minutes}m"
+            minutes > 0L -> "${minutes}m"
+            else -> "${seconds}s"
+        }
+    }
+
+    @Suppress("unused")
+    fun dayMs(): Long = DAY_MS
+}

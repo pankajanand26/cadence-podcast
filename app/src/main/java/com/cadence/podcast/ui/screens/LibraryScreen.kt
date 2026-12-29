@@ -3,6 +3,7 @@ package com.cadence.podcast.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,10 +16,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -32,43 +37,57 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cadence.podcast.data.model.Episode
+import com.cadence.podcast.data.model.PlaylistWithEpisodes
 import com.cadence.podcast.data.model.Podcast
 import com.cadence.podcast.data.parser.TimeUtils
 import com.cadence.podcast.ui.components.ArtworkImage
+import com.cadence.podcast.ui.components.CreateEditPlaylistDialog
 import com.cadence.podcast.ui.components.EmptyStateMessage
 import com.cadence.podcast.ui.theme.LocalCadencePalette
 import com.cadence.podcast.ui.theme.MonoStyle
 
 private enum class ShelfFilter(val label: String) {
     SHOWS("SHOWS"),
-    OFFLINE("OFFLINE"),
-    SAVED("SAVED")
+    FAVOURITES("FAVOURITES"),
+    PLAYLISTS("PLAYLISTS"),
+    OFFLINE("OFFLINE")
 }
 
 /**
  * Asymmetric Bauhaus / Magazine Poster Wall ("SHELF"):
- * Featured hero banner show + sharp editorial 2-column poster tiles + clean Sources trigger.
+ * Shows, dedicated Favourites list (Play All / Queue All), Playlists management,
+ * Offline downloads, and quick access to Listening Stats & Sources.
  */
 @Composable
 fun LibraryScreen(
     podcasts: List<Podcast>,
     downloads: List<Episode>,
-    saved: List<Episode>,
+    favourites: List<Episode>,
+    playlists: List<PlaylistWithEpisodes>,
     downloadedBytes: Long,
     onOpenPodcast: (String) -> Unit,
+    onOpenPlaylist: (String) -> Unit,
+    onOpenStats: () -> Unit,
     onOpenSettings: () -> Unit,
     onPlayEpisode: (Episode) -> Unit,
+    onToggleFavourite: (Episode) -> Unit,
+    onPlayFavourites: () -> Unit,
+    onQueueFavourites: () -> Unit,
+    onAddEpisodeToPlaylist: (Episode) -> Unit,
+    onCreatePlaylist: (name: String, description: String) -> Unit,
+    onPlayPlaylist: (String) -> Unit,
+    onQueuePlaylist: (String, Boolean) -> Unit,
     onImportLocalAudio: () -> Unit,
     onGoToSearch: () -> Unit,
     bottomPadding: PaddingValues
 ) {
     val palette = LocalCadencePalette.current
     var filter by remember { mutableStateOf(ShelfFilter.SHOWS) }
+    var showCreatePlaylist by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -91,29 +110,51 @@ fun LibraryScreen(
                         text = "${podcasts.size} FOLLOWS · ${TimeUtils.formatFileSize(downloadedBytes)}",
                         style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
                     )
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.keySurface)
-                            .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
-                            .clickable(onClick = onOpenSettings)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = "Sources & Settings",
-                            tint = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "SOURCES",
-                            style = MonoStyle.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onBackground
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.volt)
+                                .clickable(onClick = onOpenStats)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.BarChart,
+                                contentDescription = "Listening stats",
+                                tint = palette.onVolt,
+                                modifier = Modifier.size(14.dp)
                             )
-                        )
+                            Text(
+                                text = "STATS",
+                                style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.keySurface)
+                                .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
+                                .clickable(onClick = onOpenSettings)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = "Sources & Settings",
+                                tint = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "SOURCES",
+                                style = MonoStyle.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -124,14 +165,20 @@ fun LibraryScreen(
                 )
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Sharp editorial filter strip
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Sharp editorial scrollable filter strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     ShelfFilter.entries.forEach { tab ->
                         val active = filter == tab
                         val count = when (tab) {
                             ShelfFilter.SHOWS -> podcasts.size
+                            ShelfFilter.FAVOURITES -> favourites.size
+                            ShelfFilter.PLAYLISTS -> playlists.size
                             ShelfFilter.OFFLINE -> downloads.size
-                            ShelfFilter.SAVED -> saved.size
                         }
                         Box(
                             modifier = Modifier
@@ -171,7 +218,6 @@ fun LibraryScreen(
                         )
                     }
                 } else {
-                    // Featured asymmetric hero poster
                     val hero = podcasts.first()
                     item {
                         Row(
@@ -203,7 +249,6 @@ fun LibraryScreen(
                         Spacer(modifier = Modifier.height(14.dp))
                     }
 
-                    // Crisp 2-column magazine poster grid
                     val rest = podcasts.drop(1).chunked(2)
                     items(rest) { pair ->
                         Row(
@@ -251,6 +296,212 @@ fun LibraryScreen(
                     }
                 }
             }
+
+            ShelfFilter.FAVOURITES -> {
+                if (favourites.isEmpty()) {
+                    item {
+                        EmptyStateMessage(
+                            title = "No favourites yet",
+                            subtitle = "Tap Favourite on any episode to collect your all-time picks here."
+                        )
+                    }
+                } else {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(palette.volt)
+                                    .clickable(onClick = onPlayFavourites)
+                                    .padding(horizontal = 14.dp, vertical = 9.dp)
+                            ) {
+                                Text(
+                                    text = "▶ PLAY ALL",
+                                    style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(palette.keySurface)
+                                    .border(1.dp, palette.hairline, RoundedCornerShape(4.dp))
+                                    .clickable(onClick = onQueueFavourites)
+                                    .padding(horizontal = 14.dp, vertical = 9.dp)
+                            ) {
+                                Text(
+                                    text = "+ QUEUE ALL",
+                                    style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 1.dp, color = MaterialTheme.colorScheme.onBackground)
+                    }
+                    items(favourites, key = { "fav_${it.id}" }) { ep ->
+                        ShelfEpisodeLine(
+                            ep = ep,
+                            trailing = {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "+LIST",
+                                        style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable { onAddEpisodeToPlaylist(ep) }
+                                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.Favorite,
+                                        contentDescription = "Remove favourite",
+                                        tint = palette.signalRed,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clickable { onToggleFavourite(ep) }
+                                    )
+                                }
+                            },
+                            onClick = { onPlayEpisode(ep) }
+                        )
+                    }
+                }
+            }
+
+            ShelfFilter.PLAYLISTS -> {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "YOUR PLAYLISTS",
+                            style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.volt)
+                                .clickable { showCreatePlaylist = true }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = "+ NEW",
+                                style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 1.dp, color = MaterialTheme.colorScheme.onBackground)
+                }
+
+                if (playlists.isEmpty()) {
+                    item {
+                        EmptyStateMessage(
+                            title = "No playlists yet",
+                            subtitle = "Group episodes into themed playlists, reorder them, and queue an entire playlist into Up Next.",
+                            actionLabel = "Create playlist",
+                            onAction = { showCreatePlaylist = true }
+                        )
+                    }
+                } else {
+                    items(playlists, key = { "pl_${it.playlist.id}" }) { pwe ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenPlaylist(pwe.playlist.id) }
+                                .padding(horizontal = 20.dp, vertical = 12.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(palette.keySurface)
+                                    .border(1.dp, palette.hairline, RoundedCornerShape(8.dp))
+                                    .padding(14.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = pwe.playlist.name,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "${pwe.episodeCount} EPS · ${TimeUtils.formatCompactDuration(pwe.totalDurationMs).ifBlank { "0M" }.uppercase()}",
+                                        style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                                if (pwe.playlist.description.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = pwe.playlist.description,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(palette.volt)
+                                            .clickable(enabled = pwe.episodes.isNotEmpty()) { onPlayPlaylist(pwe.playlist.id) }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = "▶ PLAY",
+                                            style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .border(1.dp, palette.hairline, RoundedCornerShape(4.dp))
+                                            .clickable(enabled = pwe.episodes.isNotEmpty()) { onQueuePlaylist(pwe.playlist.id, false) }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = "+ QUEUE",
+                                            style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .border(1.dp, palette.hairline, RoundedCornerShape(4.dp))
+                                            .clickable { onOpenPlaylist(pwe.playlist.id) }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = "MANAGE",
+                                            style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             ShelfFilter.OFFLINE -> {
                 if (downloads.isEmpty()) {
                     item {
@@ -263,32 +514,34 @@ fun LibraryScreen(
                     }
                 } else {
                     items(downloads, key = { "dl_${it.id}" }) { ep ->
-                        ShelfEpisodeLine(ep) { onPlayEpisode(ep) }
-                    }
-                }
-            }
-            ShelfFilter.SAVED -> {
-                if (saved.isEmpty()) {
-                    item {
-                        EmptyStateMessage(
-                            title = "No saved episodes",
-                            subtitle = "Bookmark standout episodes to revisit them anytime."
-                        )
-                    }
-                } else {
-                    items(saved, key = { "sv_${it.id}" }) { ep ->
-                        ShelfEpisodeLine(ep) { onPlayEpisode(ep) }
+                        ShelfEpisodeLine(ep = ep, onClick = { onPlayEpisode(ep) })
                     }
                 }
             }
         }
 
-        item { Spacer(modifier = Modifier.height(96.dp)) }
+        item { Spacer(modifier = Modifier.height(144.dp)) }
+    }
+
+    if (showCreatePlaylist) {
+        CreateEditPlaylistDialog(
+            title = "New Playlist",
+            confirmLabel = "Create",
+            onDismiss = { showCreatePlaylist = false },
+            onConfirm = { name, desc ->
+                showCreatePlaylist = false
+                onCreatePlaylist(name, desc)
+            }
+        )
     }
 }
 
 @Composable
-private fun ShelfEpisodeLine(ep: Episode, onClick: () -> Unit) {
+private fun ShelfEpisodeLine(
+    ep: Episode,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit
+) {
     val palette = LocalCadencePalette.current
     Column(
         modifier = Modifier
@@ -307,7 +560,11 @@ private fun ShelfEpisodeLine(ep: Episode, onClick: () -> Unit) {
                 Text(ep.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(ep.podcastTitle.uppercase(), style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
             }
-            Text("▶", style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold))
+            if (trailing != null) {
+                trailing()
+            } else {
+                Text("▶", style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold))
+            }
         }
         HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 1.dp, color = palette.hairline)
     }

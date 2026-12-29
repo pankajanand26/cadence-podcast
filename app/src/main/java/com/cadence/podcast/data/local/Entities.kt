@@ -150,3 +150,61 @@ data class EpisodeWithPodcastRow(
     val episodeArtworkUrl: String?,
     val linkUrl: String?
 )
+
+@Entity(
+    tableName = "playlists",
+    indices = [Index(value = ["updatedAtMs"])]
+)
+data class PlaylistEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val description: String,
+    val createdAtMs: Long,
+    val updatedAtMs: Long
+)
+
+@Entity(
+    tableName = "playlist_items",
+    primaryKeys = ["playlistId", "episodeId"],
+    foreignKeys = [
+        ForeignKey(
+            entity = PlaylistEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["playlistId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = EpisodeEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["episodeId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["playlistId", "position"]),
+        Index(value = ["episodeId"])
+    ]
+)
+data class PlaylistItemEntity(
+    val playlistId: String,
+    val episodeId: String,
+    val position: Int,
+    val addedAtMs: Long
+)
+
+@Entity(
+    tableName = "playback_events",
+    indices = [
+        Index(value = ["timestampMs"]),
+        Index(value = ["podcastId"])
+    ]
+)
+data class PlaybackEventEntity(
+    @PrimaryKey val id: String,
+    val episodeId: String,
+    val podcastId: String,
+    val podcastTitle: String,
+    val durationListenedMs: Long,
+    val completed: Boolean,
+    val timestampMs: Long
+)

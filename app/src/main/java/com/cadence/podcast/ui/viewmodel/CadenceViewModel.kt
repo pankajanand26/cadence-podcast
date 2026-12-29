@@ -4,17 +4,22 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.cadence.podcast.data.domain.ListeningStatsCalculator
 import com.cadence.podcast.data.model.AppSettings
 import com.cadence.podcast.data.model.Bookmark
 import com.cadence.podcast.data.model.CuratedPack
 import com.cadence.podcast.data.model.DiscoveredPodcast
 import com.cadence.podcast.data.model.DownloadStatus
 import com.cadence.podcast.data.model.Episode
+import com.cadence.podcast.data.model.ListeningStats
 import com.cadence.podcast.data.model.PlaybackState
+import com.cadence.podcast.data.model.Playlist
+import com.cadence.podcast.data.model.PlaylistWithEpisodes
 import com.cadence.podcast.data.model.Podcast
 import com.cadence.podcast.data.model.SleepTimerOption
 import com.cadence.podcast.data.model.SourceConfig
 import com.cadence.podcast.data.model.SourceType
+import com.cadence.podcast.data.model.StatsPeriod
 import com.cadence.podcast.data.repository.PodcastRepository
 import com.cadence.podcast.data.sources.CuratedCatalog
 import com.cadence.podcast.playback.PlaybackController
@@ -78,6 +83,9 @@ class CadenceViewModel(
     val savedEpisodes: StateFlow<List<Episode>> = repository.savedEpisodesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val playlists: StateFlow<List<PlaylistWithEpisodes>> = repository.playlistsWithEpisodesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     val downloadedBytes: StateFlow<Long> = repository.downloadedBytesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
@@ -85,6 +93,20 @@ class CadenceViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val playbackState: StateFlow<PlaybackState> = playbackController.state
+
+    private val _selectedStatsPeriod = MutableStateFlow(StatsPeriod.DAYS_7)
+    val selectedStatsPeriod: StateFlow<StatsPeriod> = _selectedStatsPeriod.asStateFlow()
+
+    val listeningStats: StateFlow<ListeningStats> = combine(
+        repository.playbackEventsFlow,
+        _selectedStatsPeriod
+    ) { events, period ->
+        ListeningStatsCalculator.calculate(events, period)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        ListeningStatsCalculator.calculate(emptyList(), StatsPeriod.DAYS_7)
+    )
 
     private val _inboxFilter = MutableStateFlow(InboxFilter.ALL)
     val inboxFilter: StateFlow<InboxFilter> = _inboxFilter.asStateFlow()
@@ -236,6 +258,9 @@ class CadenceViewModel(
 
     private val podcastFlows = java.util.concurrent.ConcurrentHashMap<String, StateFlow<Podcast?>>()
     private val episodeListFlows = java.util.concurrent.ConcurrentHashMap<String, StateFlow<List<Episode>>>()
+    private val playlistFlows = java.util.concurrent.ConcurrentHashMap<String, StateFlow<Playlist?>>()
+    private val playlistEpisodesFlows = java.util.concurrent.ConcurrentHashMap<String, StateFlow<List<Episode>>>()
+    private val episodePlaylistIdsFlows = java.util.concurrent.ConcurrentHashMap<String, StateFlow<Set<String>>>()
 
     fun observePodcast(podcastId: String): StateFlow<Podcast?> =
         podcastFlows.getOrPut(podcastId) {
@@ -247,6 +272,24 @@ class CadenceViewModel(
         episodeListFlows.getOrPut(podcastId) {
             repository.observeEpisodesForPodcast(podcastId)
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        }
+
+    fun observePlaylist(playlistId: String): StateFlow<Playlist?> =
+        playlistFlows.getOrPut(playlistId) {
+            repository.observePlaylist(playlistId)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+        }
+
+    fun observeEpisodesForPlaylist(playlistId: String): StateFlow<List<Episode>> =
+        playlistEpisodesFlows.getOrPut(playlistId) {
+            repository.observeEpisodesForPlaylist(playlistId)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        }
+
+    fun observePlaylistIdsContaining(episodeId: String): StateFlow<Set<String>> =
+        episodePlaylistIdsFlows.getOrPut(episodeId) {
+            repository.observePlaylistIdsContaining(episodeId)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
         }
 
     fun refreshSinglePodcast(podcast: Podcast) {
@@ -277,6 +320,28 @@ class CadenceViewModel(
         playbackController.playEpisode(episode)
     }
 
+    fun startOrTogglePlay() {
+        val queuedIds = queueEpisodes.value.map { it.id }.toSet()
+        val ordered = queueEpisodes.value + inboxEpisodes.value.filterNot { it.id in queuedIds }
+        playbackController.startOrTogglePlay(ordered)
+    }
+
+    fun playNextEpisode() {
+        val queued = queueEpisodes.value
+        val fallback = inboxEpisodes.value
+        if (!playbackController.playNext(queued, fallback)) {
+            viewModelScope.launch { _toast.emit("No next episode in queue") }
+        }
+    }
+
+    fun playPreviousEpisode() {
+        val queuedIds = queueEpisodes.value.map { it.id }.toSet()
+        val ordered = queueEpisodes.value + inboxEpisodes.value.filterNot { it.id in queuedIds }
+        if (!playbackController.playPrevious(ordered)) {
+            viewModelScope.launch { _toast.emit("No previous episode") }
+        }
+    }
+
     fun toggleDownload(episode: Episode) {
         viewModelScope.launch {
             when (episode.downloadStatus) {
@@ -304,8 +369,133 @@ class CadenceViewModel(
         viewModelScope.launch { repository.removeFromQueue(episodeId) }
     }
 
+    fun clearQueue() {
+        viewModelScope.launch {
+            repository.clearQueue()
+            _toast.emit("Queue cleared")
+        }
+    }
+
     fun moveQueueItem(from: Int, to: Int) {
         viewModelScope.launch { repository.moveQueueItem(from, to) }
+    }
+
+    fun createPlaylist(name: String, description: String = "", onCreated: ((Playlist) -> Unit)? = null) {
+        viewModelScope.launch {
+            val created = repository.createPlaylist(name, description)
+            if (created != null) {
+                _toast.emit("Created \"${created.name}\"")
+                onCreated?.invoke(created)
+            } else {
+                _toast.emit("Enter a playlist name")
+            }
+        }
+    }
+
+    fun renamePlaylist(playlistId: String, name: String, description: String = "") {
+        viewModelScope.launch {
+            if (repository.renamePlaylist(playlistId, name, description)) {
+                _toast.emit("Playlist updated")
+            } else {
+                _toast.emit("Enter a valid playlist name")
+            }
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        viewModelScope.launch {
+            repository.deletePlaylist(playlistId)
+            _toast.emit("Playlist deleted")
+        }
+    }
+
+    fun toggleEpisodeInPlaylist(playlistId: String, episodeId: String, currentlyInPlaylist: Boolean) {
+        viewModelScope.launch {
+            if (currentlyInPlaylist) {
+                repository.removeEpisodeFromPlaylist(playlistId, episodeId)
+                _toast.emit("Removed from playlist")
+            } else {
+                repository.addEpisodeToPlaylist(playlistId, episodeId)
+                _toast.emit("Added to playlist")
+            }
+        }
+    }
+
+    fun addEpisodeToPlaylist(playlistId: String, episodeId: String) {
+        viewModelScope.launch {
+            repository.addEpisodeToPlaylist(playlistId, episodeId)
+            _toast.emit("Added to playlist")
+        }
+    }
+
+    fun removeEpisodeFromPlaylist(playlistId: String, episodeId: String) {
+        viewModelScope.launch {
+            repository.removeEpisodeFromPlaylist(playlistId, episodeId)
+            _toast.emit("Removed from playlist")
+        }
+    }
+
+    fun movePlaylistItem(playlistId: String, fromIndex: Int, toIndex: Int) {
+        viewModelScope.launch {
+            repository.movePlaylistItem(playlistId, fromIndex, toIndex)
+        }
+    }
+
+    fun queuePlaylist(playlistId: String, replace: Boolean = false) {
+        viewModelScope.launch {
+            val eps = repository.queuePlaylist(playlistId, replace = replace)
+            if (eps.isEmpty()) {
+                _toast.emit("Playlist is empty")
+            } else {
+                _toast.emit(if (replace) "Queue replaced (${eps.size})" else "Queued ${eps.size} episodes")
+            }
+        }
+    }
+
+    fun playPlaylist(playlistId: String) {
+        viewModelScope.launch {
+            val eps = repository.queuePlaylist(playlistId, replace = true)
+            if (eps.isEmpty()) {
+                _toast.emit("Playlist is empty")
+            } else {
+                playbackController.playEpisode(eps.first())
+                _toast.emit("Playing playlist (${eps.size})")
+            }
+        }
+    }
+
+    fun queueFavourites(replace: Boolean = false) {
+        viewModelScope.launch {
+            val eps = repository.queueFavourites(replace = replace)
+            if (eps.isEmpty()) {
+                _toast.emit("No favourites yet")
+            } else {
+                _toast.emit(if (replace) "Queue set to favourites (${eps.size})" else "Queued ${eps.size} favourites")
+            }
+        }
+    }
+
+    fun playFavourites() {
+        viewModelScope.launch {
+            val eps = repository.queueFavourites(replace = true)
+            if (eps.isEmpty()) {
+                _toast.emit("No favourites yet")
+            } else {
+                playbackController.playEpisode(eps.first())
+                _toast.emit("Playing favourites (${eps.size})")
+            }
+        }
+    }
+
+    fun setStatsPeriod(period: StatsPeriod) {
+        _selectedStatsPeriod.value = period
+    }
+
+    fun clearPlaybackStats() {
+        viewModelScope.launch {
+            repository.clearPlaybackStats()
+            _toast.emit("Listening stats cleared")
+        }
     }
 
     fun togglePlayed(episode: Episode) {
@@ -313,7 +503,11 @@ class CadenceViewModel(
     }
 
     fun toggleSaved(episode: Episode) {
-        viewModelScope.launch { repository.toggleSaved(episode.id, !episode.isSaved) }
+        viewModelScope.launch {
+            val next = !episode.isSaved
+            repository.toggleSaved(episode.id, next)
+            _toast.emit(if (next) "Added to Favourites" else "Removed from Favourites")
+        }
     }
 
     fun addBookmarkAtCurrent(note: String) {

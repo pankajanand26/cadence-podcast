@@ -52,68 +52,6 @@ class ApplePodcastsSource(private val client: OkHttpClient) : PodcastSourceAdapt
         parseSearchResults(body).firstOrNull()
     }
 
-    private fun parseSearchResults(json: String): List<DiscoveredPodcast> {
-        return try {
-            val results = JSONObject(json).optJSONArray("results") ?: return emptyList()
-            buildList {
-                for (i in 0 until results.length()) {
-                    val obj = results.optJSONObject(i) ?: continue
-                    val feedUrl = obj.optString("feedUrl")
-                    val title = obj.optString("collectionName").ifBlank { obj.optString("trackName") }
-                    if (feedUrl.isBlank() || title.isBlank()) continue
-                    add(
-                        DiscoveredPodcast(
-                            title = title,
-                            author = obj.optString("artistName"),
-                            feedUrl = feedUrl,
-                            artworkUrl = obj.optString("artworkUrl600")
-                                .ifBlank { obj.optString("artworkUrl100") },
-                            genre = obj.optString("primaryGenreName").ifBlank { "Podcast" },
-                            sourceType = SourceType.APPLE_PODCASTS,
-                            externalId = obj.optString("collectionId"),
-                            websiteUrl = obj.optString("collectionViewUrl"),
-                            episodeCount = obj.optInt("trackCount").takeIf { it > 0 }
-                        )
-                    )
-                }
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    private fun parseChartResults(json: String): List<DiscoveredPodcast> {
-        return try {
-            val results = JSONObject(json).optJSONObject("feed")?.optJSONArray("results") ?: return emptyList()
-            buildList {
-                for (i in 0 until results.length()) {
-                    val obj = results.optJSONObject(i) ?: continue
-                    val id = obj.optString("id")
-                    val name = obj.optString("name")
-                    if (id.isBlank() || name.isBlank()) continue
-                    val genres = obj.optJSONArray("genres")
-                    val primaryGenre = genres?.optJSONObject(0)?.optString("name").orEmpty().ifBlank { "Chart" }
-                    add(
-                        DiscoveredPodcast(
-                            title = name,
-                            author = obj.optString("artistName"),
-                            // Resolved lazily via lookupFeedUrlById when tapped/subscribed
-                            feedUrl = "apple://id/$id",
-                            artworkUrl = obj.optString("artworkUrl100").replace("100x100bb", "600x600bb"),
-                            genre = primaryGenre,
-                            sourceType = SourceType.APPLE_PODCASTS,
-                            externalId = id,
-                            websiteUrl = obj.optString("url"),
-                            rank = i + 1
-                        )
-                    )
-                }
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
     private fun executeGet(url: String): String? {
         return try {
             val req = Request.Builder()
@@ -125,6 +63,70 @@ class ApplePodcastsSource(private val client: OkHttpClient) : PodcastSourceAdapt
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    companion object {
+        internal fun parseSearchResults(json: String): List<DiscoveredPodcast> {
+            return try {
+                val results = JSONObject(json).optJSONArray("results") ?: return emptyList()
+                buildList {
+                    for (i in 0 until results.length()) {
+                        val obj = results.optJSONObject(i) ?: continue
+                        val feedUrl = obj.optString("feedUrl")
+                        val title = obj.optString("collectionName").ifBlank { obj.optString("trackName") }
+                        if (feedUrl.isBlank() || title.isBlank()) continue
+                        add(
+                            DiscoveredPodcast(
+                                title = title,
+                                author = obj.optString("artistName"),
+                                feedUrl = feedUrl,
+                                artworkUrl = obj.optString("artworkUrl600")
+                                    .ifBlank { obj.optString("artworkUrl100") },
+                                genre = obj.optString("primaryGenreName").ifBlank { "Podcast" },
+                                sourceType = SourceType.APPLE_PODCASTS,
+                                externalId = obj.optString("collectionId"),
+                                websiteUrl = obj.optString("collectionViewUrl"),
+                                episodeCount = obj.optInt("trackCount").takeIf { it > 0 }
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        internal fun parseChartResults(json: String): List<DiscoveredPodcast> {
+            return try {
+                val results = JSONObject(json).optJSONObject("feed")?.optJSONArray("results") ?: return emptyList()
+                buildList {
+                    for (i in 0 until results.length()) {
+                        val obj = results.optJSONObject(i) ?: continue
+                        val id = obj.optString("id")
+                        val name = obj.optString("name")
+                        if (id.isBlank() || name.isBlank()) continue
+                        val genres = obj.optJSONArray("genres")
+                        val primaryGenre = genres?.optJSONObject(0)?.optString("name").orEmpty().ifBlank { "Chart" }
+                        add(
+                            DiscoveredPodcast(
+                                title = name,
+                                author = obj.optString("artistName"),
+                                // Resolved lazily via lookupFeedUrlById when tapped/subscribed
+                                feedUrl = "apple://id/$id",
+                                artworkUrl = obj.optString("artworkUrl100").replace("100x100bb", "600x600bb"),
+                                genre = primaryGenre,
+                                sourceType = SourceType.APPLE_PODCASTS,
+                                externalId = id,
+                                websiteUrl = obj.optString("url"),
+                                rank = i + 1
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
     }
 }

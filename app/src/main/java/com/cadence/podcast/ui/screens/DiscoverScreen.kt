@@ -49,7 +49,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cadence.podcast.data.domain.SubscriptionMatcher
 import com.cadence.podcast.data.model.DiscoveredPodcast
+import com.cadence.podcast.data.model.Podcast
 import com.cadence.podcast.ui.components.ArtworkImage
 import com.cadence.podcast.ui.theme.LocalCadencePalette
 import com.cadence.podcast.ui.theme.MonoStyle
@@ -65,7 +67,7 @@ private val RadioBands = listOf("TECH", "NEWS", "BUSINESS", "DESIGN", "HISTORY",
 @Composable
 fun DiscoverScreen(
     state: DiscoverUiState,
-    subscribedFeedUrls: Set<String>,
+    subscribedPodcasts: List<Podcast>,
     onQueryChange: (String) -> Unit,
     onOpenPodcast: (DiscoveredPodcast) -> Unit,
     onSubscribe: (DiscoveredPodcast) -> Unit,
@@ -215,7 +217,9 @@ fun DiscoverScreen(
                 )
             }
             itemsIndexed(displayedShows, key = { idx, it -> "${idx}_${it.sourceType.id}_${it.feedUrl}" }) { idx, show ->
-                val isSub = show.feedUrl in subscribedFeedUrls
+                val isSub = remember(show, subscribedPodcasts) {
+                    SubscriptionMatcher.isSubscribed(show, subscribedPodcasts)
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -255,20 +259,29 @@ fun DiscoverScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Box(
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Row(
                             modifier = Modifier
-                                .size(34.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(if (isSub) palette.volt else palette.keySurface)
                                 .border(1.dp, if (isSub) palette.onVolt else palette.hairline, RoundedCornerShape(6.dp))
-                                .clickable { onSubscribe(show) },
-                            contentAlignment = Alignment.Center
+                                .clickable { if (isSub) onOpenPodcast(show) else onSubscribe(show) }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 imageVector = if (isSub) Icons.Rounded.Check else Icons.Rounded.Add,
-                                contentDescription = if (isSub) "Following" else "Follow",
+                                contentDescription = if (isSub) "Subscribed" else "Subscribe",
                                 tint = if (isSub) palette.onVolt else MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (isSub) "SUBSCRIBED" else "FOLLOW",
+                                style = MonoStyle.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isSub) palette.onVolt else MaterialTheme.colorScheme.onBackground
+                                )
                             )
                         }
                     }
@@ -280,7 +293,7 @@ fun DiscoverScreen(
                 }
             }
         }
-        item { Spacer(modifier = Modifier.height(96.dp)) }
+        item { Spacer(modifier = Modifier.height(144.dp)) }
     }
 
     if (showAddUrlSheet) {

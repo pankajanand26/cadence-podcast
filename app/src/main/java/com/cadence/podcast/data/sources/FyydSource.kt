@@ -43,30 +43,40 @@ class FyydSource(private val client: OkHttpClient) : PodcastSourceAdapter {
             val body = client.newCall(req).execute().use { res ->
                 if (res.isSuccessful) res.body?.string() else null
             } ?: return emptyList()
-            val arr = JSONObject(body).optJSONArray("data") ?: return emptyList()
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val feed = obj.optString("xmlURL").ifBlank { obj.optString("xmlurl") }
-                    val title = obj.optString("title")
-                    if (feed.isBlank() || title.isBlank()) continue
-                    add(
-                        DiscoveredPodcast(
-                            title = title,
-                            author = obj.optString("author"),
-                            feedUrl = feed,
-                            artworkUrl = obj.optString("imgURL").ifBlank { obj.optString("thumbImageURL") },
-                            description = obj.optString("description"),
-                            genre = "Open Directory",
-                            sourceType = SourceType.FYYD,
-                            externalId = obj.optString("id"),
-                            websiteUrl = obj.optString("htmlURL")
-                        )
-                    )
-                }
-            }
+            parseResponseJson(body)
         } catch (_: Exception) {
             emptyList()
+        }
+    }
+
+    companion object {
+        internal fun parseResponseJson(body: String): List<DiscoveredPodcast> {
+            return try {
+                val arr = JSONObject(body).optJSONArray("data") ?: return emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val feed = obj.optString("xmlURL").ifBlank { obj.optString("xmlurl") }
+                        val title = obj.optString("title")
+                        if (feed.isBlank() || title.isBlank()) continue
+                        add(
+                            DiscoveredPodcast(
+                                title = title,
+                                author = obj.optString("author"),
+                                feedUrl = feed,
+                                artworkUrl = obj.optString("imgURL").ifBlank { obj.optString("thumbImageURL") },
+                                description = obj.optString("description"),
+                                genre = "Open Directory",
+                                sourceType = SourceType.FYYD,
+                                externalId = obj.optString("id"),
+                                websiteUrl = obj.optString("htmlURL")
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
     }
 }

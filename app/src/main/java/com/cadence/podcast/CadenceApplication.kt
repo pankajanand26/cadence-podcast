@@ -44,6 +44,8 @@ class AppContainer(application: Application) {
         queueDao = database.queueDao(),
         bookmarkDao = database.bookmarkDao(),
         sourceConfigDao = database.sourceConfigDao(),
+        playlistDao = database.playlistDao(),
+        playbackEventDao = database.playbackEventDao(),
         settingsStore = settingsStore,
         downloadManager = downloadManager
     )
