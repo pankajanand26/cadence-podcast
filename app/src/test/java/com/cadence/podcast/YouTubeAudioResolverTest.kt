@@ -127,6 +127,34 @@ class YouTubeAudioResolverTest {
 
         val genericErr = YouTubeAudioResolver.formatExtractionError(RuntimeException("boom"))
         assertEquals("YouTube error (RuntimeException): boom", genericErr)
+
+        val nestedErr = YouTubeAudioResolver.formatExtractionError(
+            ExceptionInInitializerError(NoClassDefFoundError("missing/Helper"))
+        )
+        assertTrue(nestedErr.contains("ExceptionInInitializerError"))
+        assertTrue(nestedErr.contains("NoClassDefFoundError"))
+        assertTrue(nestedErr.contains("missing/Helper"))
+
+        val timeoutErr = YouTubeAudioResolver.formatExtractionError(
+            IllegalStateException("Timed out waiting for 45000 ms")
+        )
+        assertTrue(timeoutErr.contains("timed out", ignoreCase = true))
+    }
+
+    @Test
+    fun extractFirstUrlHandlesShareTextAndTrailingPunctuation() {
+        assertEquals(
+            "https://youtu.be/bwkG8GMlc8A?si=zKocoN3RML7LTSkr",
+            YouTubeAudioResolver.extractFirstUrl("Watch this podcast! https://youtu.be/bwkG8GMlc8A?si=zKocoN3RML7LTSkr.")
+        )
+        assertEquals(
+            "https://youtu.be/bwkG8GMlc8A?si=zKocoN3RML7LTSkr",
+            YouTubeAudioResolver.extractFirstUrl("(https://youtu.be/bwkG8GMlc8A?si=zKocoN3RML7LTSkr)")
+        )
+        assertEquals(
+            "bwkG8GMlc8A",
+            YouTubeAudioResolver.extractVideoId("Check out https://youtu.be/bwkG8GMlc8A?si=zKocoN3RML7LTSkr!")
+        )
     }
 
     @Test

@@ -18,7 +18,7 @@ class MainActivity : ComponentActivity() {
         CadenceViewModel.Factory(container.repository, container.playbackController)
     }
 
-    private val pendingSharedUrl = mutableStateOf<String?>(null)
+    private val pendingSharedUrl = mutableStateOf<Pair<Long, String>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -29,7 +29,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             CadenceApp(
                 viewModel = viewModel,
-                incomingSharedUrl = pendingSharedUrl.value,
+                incomingSharedUrl = pendingSharedUrl.value?.second,
+                incomingSharedNonce = pendingSharedUrl.value?.first ?: 0L,
                 onConsumeSharedUrl = { pendingSharedUrl.value = null }
             )
         }
@@ -45,9 +46,9 @@ class MainActivity : ComponentActivity() {
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val shared = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-                val extractedUrl = Regex("""https?://\S+""").find(shared)?.value ?: shared
+                val extractedUrl = com.cadence.podcast.data.sources.YouTubeAudioResolver.extractFirstUrl(shared)
                 if (extractedUrl.isNotBlank()) {
-                    pendingSharedUrl.value = extractedUrl.trim()
+                    pendingSharedUrl.value = System.nanoTime() to extractedUrl
                 }
             }
             Intent.ACTION_VIEW -> {
@@ -62,7 +63,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 } else {
-                    pendingSharedUrl.value = data.toString()
+                    pendingSharedUrl.value = System.nanoTime() to data.toString()
                 }
             }
         }

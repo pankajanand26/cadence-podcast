@@ -68,6 +68,7 @@ private val DockTabs = listOf(
 fun CadenceApp(
     viewModel: CadenceViewModel,
     incomingSharedUrl: String? = null,
+    incomingSharedNonce: Long = 0L,
     onConsumeSharedUrl: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -87,6 +88,7 @@ fun CadenceApp(
     val playbackState by viewModel.playbackState.collectAsState()
     val bookmarks by viewModel.currentBookmarks.collectAsState()
     val discoverState by viewModel.discoverState.collectAsState()
+    val urlImportState by viewModel.urlImportState.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val selectedStatsPeriod by viewModel.selectedStatsPeriod.collectAsState()
     val listeningStats by viewModel.listeningStats.collectAsState()
@@ -149,8 +151,11 @@ fun CadenceApp(
         }
     }
 
-    LaunchedEffect(incomingSharedUrl) {
+    LaunchedEffect(incomingSharedUrl, incomingSharedNonce) {
         if (!incomingSharedUrl.isNullOrBlank()) {
+            navController.navigate("find") {
+                launchSingleTop = true
+            }
             viewModel.addPodcastByUrl(incomingSharedUrl) { podcastId ->
                 navController.navigate("podcast/$podcastId")
             }
@@ -291,6 +296,9 @@ fun CadenceApp(
                                     navController.navigate("podcast/$id")
                                 }
                             },
+                            urlImportState = urlImportState,
+                            onCancelUrlImport = viewModel::cancelUrlImport,
+                            onDismissUrlImport = viewModel::dismissUrlImport,
                             bottomPadding = PaddingValues(
                                 top = innerPadding.calculateTopPadding(),
                                 bottom = innerPadding.calculateBottomPadding()
