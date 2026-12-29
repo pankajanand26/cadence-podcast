@@ -1,9 +1,14 @@
 package com.cadence.podcast.data.sources
 
+import android.util.Log
 import com.cadence.podcast.data.model.Chapter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
 import okhttp3.Headers
+import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.MediaFormat
@@ -12,8 +17,9 @@ import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request as NpRequest
 import org.schabi.newpipe.extractor.downloader.Response as NpResponse
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.localization.ContentCountry
+import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.stream.StreamInfo
-import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -23,6 +29,13 @@ data class AudioStreamCandidate(
     val averageBitrateKbps: Int,
     val fileSuffix: String,
     val isM4a: Boolean
+)
+
+data class VideoFallbackCandidate(
+    val url: String,
+    val mimeType: String,
+    val height: Int,
+    val fileSuffix: String
 )
 
 data class ResolvedYouTubeAudio(
@@ -43,10 +56,9 @@ data class ResolvedYouTubeAudio(
 
 /**
  * Resolves YouTube video watch URLs (watch?v=, youtu.be/, shorts/, live/) directly into
- * audio-only streams (M4A/AAC preferred, WebM/Opus fallback) using NewPipeExtractor,
- * allowing Cadence's existing ExoPlayer service & download manager to treat YouTube videos
- * identically to audio podcasts (background playback, screen-off, speed, trim silence,
- * voice boost, chapters, sleep timer, queue, playlists, stats, and offline audio downloads).
+ * audio-only streams (M4A/AAC preferred, WebM/Opus fallback, muxed MP4 last resort with
+ * ExoPlayer video disabled) using NewPipeExtractor, allowing Cadence's existing ExoPlayer
+ * service & download manager to treat YouTube videos identically to audio podcasts.
  */
 class YouTubeAudioResolver(private val client: OkHttpClient) {
 
@@ -66,12 +78,14 @@ class YouTubeAudioResolver(private val client: OkHttpClient) {
             if (cached != null && isCacheEntryFresh(cached.resolvedAtMs, now)) {
                 return@withContext Result.success(cached)
             }
+        } else {
+            streamCache.remove(videoId)
         }
 
         try {
             ensureInitialized(client)
             val info = StreamInfo.getInfo(watchUrl)
-            val candidates = info.audioStreams
+            val audioCandidates = info.audioStreams
                 .filter { it.isUrl && it.content.isNotBlank() }
                 .map { stream ->
                     val fmt = stream.format
@@ -84,19 +98,39 @@ class YouTubeAudioResolver(private val client: OkHttpClient) {
                     )
                 }
 
-            val best = pickBestAudioStream(candidates)
-                ?: return@withContext Result.failure(
-                    IllegalStateException("No audio-only stream available for this YouTube video.")
-                )
+            val best = pickBestAudioStream(audioCandidates) ?: run {
+                val videoCandidates = info.videoStreams
+                    .filter { it.isUrl && it.content.isNotBlank() }
+                    .map { stream ->
+                        val fmt = stream.format
+                        VideoFallbackCandidate(
+                            url = stream.content,
+                            mimeType = fmt?.mimeType ?: "video/mp4",
+                            height = stream.height.coerceAtLeast(0),
+                            fileSuffix = fmt?.suffix ?: "mp4"
+                        )
+                    }
+                pickFallbackVideoStream(videoCandidates)?.let { fallback ->
+                    AudioStreamCandidate(
+                        url = fallback.url,
+                        mimeType = fallback.mimeType,
+                        averageBitrateKbps = 0,
+                        fileSuffix = fallback.fileSuffix,
+                        isM4a = fallback.mimeType.contains("mp4", true)
+                    )
+                }
+            } ?: return@withContext Result.failure(
+                IllegalStateException("No playable audio stream available for this YouTube video.")
+            )
 
-            val bestThumb = info.thumbnails
-                .maxByOrNull { it.width * it.height }
-                ?.url
-                .orEmpty()
+            val bestThumb = runCatching {
+                info.thumbnails.maxByOrNull { it.width * it.height }?.url.orEmpty()
+            }.getOrDefault("")
 
-            val chapters = info.streamSegments.mapIndexed { idx, seg ->
+            val segments = runCatching { info.streamSegments }.getOrDefault(emptyList())
+            val chapters = segments.mapIndexed { idx, seg ->
                 val startMs = seg.startTimeSeconds.coerceAtLeast(0) * 1000L
-                val nextStartMs = info.streamSegments.getOrNull(idx + 1)?.startTimeSeconds?.let { it * 1000L }
+                val nextStartMs = segments.getOrNull(idx + 1)?.startTimeSeconds?.let { it * 1000L }
                 Chapter(
                     title = seg.title.ifBlank { "Chapter ${idx + 1}" },
                     startTimeMs = startMs,
@@ -124,9 +158,11 @@ class YouTubeAudioResolver(private val client: OkHttpClient) {
             streamCache[videoId] = resolved
             Result.success(resolved)
         } catch (e: ReCaptchaException) {
+            Log.w(TAG, "YouTube ReCaptcha challenge for $videoId", e)
             Result.failure(IllegalStateException("YouTube temporarily requested verification. Try again later."))
         } catch (e: Exception) {
-            Result.failure(IllegalStateException(e.message ?: "Unable to extract YouTube audio stream"))
+            Log.w(TAG, "YouTube extraction failed for $videoId: ${e.javaClass.simpleName}: ${e.message}", e)
+            Result.failure(IllegalStateException(formatExtractionError(e)))
         }
     }
 
@@ -140,6 +176,9 @@ class YouTubeAudioResolver(private val client: OkHttpClient) {
     }
 
     companion object {
+        private const val TAG = "YouTubeAudioResolver"
+        const val DEFAULT_USER_AGENT: String =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
         const val CACHE_TTL_MS: Long = 30 * 60_000L
         const val PREFERRED_MAX_BITRATE_KBPS: Int = 192
 
@@ -157,10 +196,76 @@ class YouTubeAudioResolver(private val client: OkHttpClient) {
             if (!initialized) {
                 synchronized(this) {
                     if (!initialized) {
-                        NewPipe.init(OkHttpNewPipeDownloader(client))
+                        NewPipe.init(
+                            OkHttpNewPipeDownloader(client),
+                            Localization.DEFAULT,
+                            ContentCountry.DEFAULT
+                        )
                         initialized = true
                     }
                 }
+            }
+        }
+
+        fun inMemoryCookieJar(): CookieJar = object : CookieJar {
+            private val store = ConcurrentHashMap<String, List<Cookie>>()
+
+            override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+                if (cookies.isEmpty()) return
+                val existing = store[url.host].orEmpty().associateBy { it.name }.toMutableMap()
+                cookies.forEach { cookie ->
+                    if (cookie.expiresAt < System.currentTimeMillis()) {
+                        existing.remove(cookie.name)
+                    } else {
+                        existing[cookie.name] = cookie
+                    }
+                }
+                store[url.host] = existing.values.toList()
+            }
+
+            override fun loadForRequest(url: HttpUrl): List<Cookie> {
+                val now = System.currentTimeMillis()
+                return store[url.host].orEmpty().filter { it.expiresAt >= now && it.matches(url) }
+            }
+        }
+
+        fun isYouTubeMediaHost(host: String?): Boolean {
+            val h = host?.lowercase(Locale.US).orEmpty()
+            return h == "googlevideo.com" || h.endsWith(".googlevideo.com") ||
+                h == "youtube.com" || h.endsWith(".youtube.com") ||
+                h == "youtu.be" || h.endsWith(".youtu.be") ||
+                h == "ytimg.com" || h.endsWith(".ytimg.com") ||
+                h == "googleapis.com" || h.endsWith(".googleapis.com")
+        }
+
+        fun buildOkHttpHeaders(rawHeaders: Map<String, List<String>>): Headers {
+            val builder = Headers.Builder()
+            rawHeaders.forEach { (name, values) ->
+                if (name.equals("Content-Length", ignoreCase = true)) return@forEach
+                builder.removeAll(name)
+                values.forEach { value -> builder.add(name, value) }
+            }
+            val hasUserAgent = rawHeaders.keys.any { it.equals("User-Agent", ignoreCase = true) }
+            if (!hasUserAgent) {
+                builder.set("User-Agent", DEFAULT_USER_AGENT)
+            }
+            val hasAcceptLang = rawHeaders.keys.any { it.equals("Accept-Language", ignoreCase = true) }
+            if (!hasAcceptLang) {
+                builder.set("Accept-Language", "en-US, en;q=0.9")
+            }
+            return builder.build()
+        }
+
+        fun isRetryableHttpCode(code: Int): Boolean = code == 403 || code == 410
+
+        fun formatExtractionError(error: Throwable): String {
+            val detail = error.message?.trim().orEmpty()
+            val type = error.javaClass.simpleName.ifBlank { "Error" }
+            return when {
+                detail.isBlank() -> "YouTube error ($type)"
+                detail.contains("Sign in to confirm", ignoreCase = true) ->
+                    "YouTube blocked anonymous access (bot check). Try another network or retry later."
+                else -> "YouTube error ($type): $detail"
             }
         }
 
@@ -209,37 +314,45 @@ class YouTubeAudioResolver(private val client: OkHttpClient) {
                 pool.maxByOrNull { it.averageBitrateKbps }
             }
         }
+
+        /**
+         * Last-resort fallback when YouTube omits standalone audio streams: picks the lowest-resolution
+         * progressive muxed MP4 stream so ExoPlayer can play audio-only with minimal bandwidth.
+         */
+        fun pickFallbackVideoStream(candidates: List<VideoFallbackCandidate>): VideoFallbackCandidate? {
+            val valid = candidates.filter { it.url.isNotBlank() }
+            if (valid.isEmpty()) return null
+            val mp4Pool = valid.filter { it.mimeType.contains("mp4", ignoreCase = true) }.ifEmpty { valid }
+            val knownHeights = mp4Pool.filter { it.height > 0 }
+            return if (knownHeights.isNotEmpty()) {
+                knownHeights.minByOrNull { it.height }
+            } else {
+                mp4Pool.first()
+            }
+        }
     }
 }
 
 private class OkHttpNewPipeDownloader(private val client: OkHttpClient) : Downloader() {
 
     override fun execute(request: NpRequest): NpResponse {
-        val headersBuilder = Headers.Builder()
-        request.headers().forEach { (name, values) ->
-            headersBuilder.removeAll(name)
-            values.forEach { value -> headersBuilder.add(name, value) }
-        }
-        headersBuilder.set(
-            "User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
-        )
-        val hasAcceptLang = request.headers().keys.any { it.equals("Accept-Language", ignoreCase = true) }
-        if (!hasAcceptLang) {
-            headersBuilder.set("Accept-Language", "en-US, en;q=0.9")
-        }
+        val headers = YouTubeAudioResolver.buildOkHttpHeaders(request.headers())
+        val contentType = request.headers().entries
+            .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+            ?.value?.firstOrNull()
+            ?.toMediaTypeOrNull()
 
         val data = request.dataToSend()
         val body = when {
-            data != null -> data.toRequestBody(null)
-            request.httpMethod().equals("POST", ignoreCase = true) -> ByteArray(0).toRequestBody(null)
+            data != null -> data.toRequestBody(contentType)
+            request.httpMethod().equals("POST", ignoreCase = true) -> ByteArray(0).toRequestBody(contentType)
             else -> null
         }
 
         val okReq = okhttp3.Request.Builder()
             .url(request.url())
             .method(request.httpMethod(), body)
-            .headers(headersBuilder.build())
+            .headers(headers)
             .build()
 
         client.newCall(okReq).execute().use { res ->

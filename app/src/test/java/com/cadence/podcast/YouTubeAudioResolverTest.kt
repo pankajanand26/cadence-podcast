@@ -2,6 +2,7 @@ package com.cadence.podcast
 
 import com.cadence.podcast.data.sources.AudioStreamCandidate
 import com.cadence.podcast.data.sources.UrlAndShareResolver
+import com.cadence.podcast.data.sources.VideoFallbackCandidate
 import com.cadence.podcast.data.sources.YouTubeAudioResolver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,6 +19,7 @@ class YouTubeAudioResolverTest {
         assertEquals("dQw4w9WgXcQ", YouTubeAudioResolver.extractVideoId("https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=120s"))
         assertEquals("dQw4w9WgXcQ", YouTubeAudioResolver.extractVideoId("https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RD123"))
         assertEquals("dQw4w9WgXcQ", YouTubeAudioResolver.extractVideoId("https://youtu.be/dQw4w9WgXcQ?si=abcdef"))
+        assertEquals("bwkG8GMlc8A", YouTubeAudioResolver.extractVideoId("https://youtu.be/bwkG8GMlc8A?si=zKocoN3RML7LTSkr"))
         assertEquals("dQw4w9WgXcQ", YouTubeAudioResolver.extractVideoId("https://www.youtube.com/shorts/dQw4w9WgXcQ"))
         assertEquals("dQw4w9WgXcQ", YouTubeAudioResolver.extractVideoId("https://www.youtube.com/live/dQw4w9WgXcQ?feature=share"))
         assertEquals("dQw4w9WgXcQ", YouTubeAudioResolver.extractVideoId("https://www.youtube.com/embed/dQw4w9WgXcQ"))
@@ -70,6 +72,61 @@ class YouTubeAudioResolverTest {
 
         assertNull(YouTubeAudioResolver.pickBestAudioStream(emptyList()))
         assertNull(YouTubeAudioResolver.pickBestAudioStream(listOf(AudioStreamCandidate("", "audio/mp4", 128, "m4a", true))))
+    }
+
+    @Test
+    fun pickFallbackVideoStreamPicksLowestResolutionMp4() {
+        val streams = listOf(
+            VideoFallbackCandidate("https://cdn/720.mp4", "video/mp4", 720, "mp4"),
+            VideoFallbackCandidate("https://cdn/360.mp4", "video/mp4", 360, "mp4"),
+            VideoFallbackCandidate("https://cdn/144.webm", "video/webm", 144, "webm")
+        )
+        assertEquals("https://cdn/360.mp4", YouTubeAudioResolver.pickFallbackVideoStream(streams)!!.url)
+        assertNull(YouTubeAudioResolver.pickFallbackVideoStream(emptyList()))
+    }
+
+    @Test
+    fun buildOkHttpHeadersPreservesClientUserAgentAndStripsContentLength() {
+        val customHeaders = YouTubeAudioResolver.buildOkHttpHeaders(
+            mapOf(
+                "User-Agent" to listOf("CustomInnerTubeClient/1.0"),
+                "Content-Length" to listOf("999"),
+                "X-YouTube-Client-Name" to listOf("101")
+            )
+        )
+        assertEquals("CustomInnerTubeClient/1.0", customHeaders["User-Agent"])
+        assertNull(customHeaders["Content-Length"])
+        assertEquals("101", customHeaders["X-YouTube-Client-Name"])
+        assertEquals("en-US, en;q=0.9", customHeaders["Accept-Language"])
+
+        val defaultHeaders = YouTubeAudioResolver.buildOkHttpHeaders(emptyMap())
+        assertEquals(YouTubeAudioResolver.DEFAULT_USER_AGENT, defaultHeaders["User-Agent"])
+    }
+
+    @Test
+    fun isYouTubeMediaHostMatchesGoogleVideoAndRejectsPodcastCdns() {
+        assertTrue(YouTubeAudioResolver.isYouTubeMediaHost("rr1---sn-ci5gup-cvhe.googlevideo.com"))
+        assertTrue(YouTubeAudioResolver.isYouTubeMediaHost("www.youtube.com"))
+        assertTrue(YouTubeAudioResolver.isYouTubeMediaHost("i.ytimg.com"))
+        assertTrue(YouTubeAudioResolver.isYouTubeMediaHost("youtubei.googleapis.com"))
+        assertFalse(YouTubeAudioResolver.isYouTubeMediaHost("feeds.transistor.fm"))
+        assertFalse(YouTubeAudioResolver.isYouTubeMediaHost("content.production.cdn.art19.com"))
+    }
+
+    @Test
+    fun retryableHttpCodesAndDiagnosticErrors() {
+        assertTrue(YouTubeAudioResolver.isRetryableHttpCode(403))
+        assertTrue(YouTubeAudioResolver.isRetryableHttpCode(410))
+        assertFalse(YouTubeAudioResolver.isRetryableHttpCode(404))
+        assertFalse(YouTubeAudioResolver.isRetryableHttpCode(200))
+
+        val botErr = YouTubeAudioResolver.formatExtractionError(
+            IllegalStateException("Sign in to confirm you're not a bot")
+        )
+        assertTrue(botErr.contains("bot check", ignoreCase = true))
+
+        val genericErr = YouTubeAudioResolver.formatExtractionError(RuntimeException("boom"))
+        assertEquals("YouTube error (RuntimeException): boom", genericErr)
     }
 
     @Test

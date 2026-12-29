@@ -36,6 +36,8 @@ class PlaybackController(
     private var sleepTimerJob: Job? = null
     private val historyStack = ArrayDeque<String>()
 
+    private val retriedYouTubeIds = mutableSetOf<String>()
+
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
@@ -61,11 +63,20 @@ class PlaybackController(
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                val current = _state.value.currentEpisode
+                val isYouTube = current != null &&
+                    com.cadence.podcast.data.sources.YouTubeAudioResolver.isYouTubeWatchUrl(current.audioUrl)
+                val retryableHttp = isRetryablePlaybackError(error)
+                if (isYouTube && current != null && retryableHttp && retriedYouTubeIds.add(current.id)) {
+                    playEpisode(current, recordInHistory = false, forceRefreshYouTube = true)
+                    return
+                }
+                val detailedMessage = formatPlaybackError(error)
                 _state.update {
                     it.copy(
                         isPlaying = false,
                         isBuffering = false,
-                        errorMessage = error.localizedMessage ?: "Unable to stream episode"
+                        errorMessage = detailedMessage
                     )
                 }
             }
@@ -89,7 +100,14 @@ class PlaybackController(
         }
     }
 
-    fun playEpisode(episode: Episode, recordInHistory: Boolean = true) {
+    fun playEpisode(
+        episode: Episode,
+        recordInHistory: Boolean = true,
+        forceRefreshYouTube: Boolean = false
+    ) {
+        if (!forceRefreshYouTube) {
+            retriedYouTubeIds.remove(episode.id)
+        }
         val prevId = _state.value.currentEpisode?.id
         if (recordInHistory && prevId != null && prevId != episode.id) {
             if (historyStack.lastOrNull() != prevId) {
@@ -116,7 +134,10 @@ class PlaybackController(
                 }
             }
 
-            val resolvedUri = repository.resolvePlayableAudioUri(episode).getOrElse { err ->
+            val resolvedUri = repository.resolvePlayableAudioUri(
+                episode,
+                forceRefresh = forceRefreshYouTube
+            ).getOrElse { err ->
                 _state.update {
                     it.copy(
                         isPlaying = false,
@@ -314,8 +335,43 @@ class PlaybackController(
         }
     }
 
+    fun retryCurrent() {
+        val current = _state.value.currentEpisode ?: return
+        val isYouTube = com.cadence.podcast.data.sources.YouTubeAudioResolver.isYouTubeWatchUrl(current.audioUrl)
+        playEpisode(current, recordInHistory = false, forceRefreshYouTube = isYouTube)
+    }
+
     fun clearError() {
         _state.update { it.copy(errorMessage = null) }
+    }
+
+    private fun isRetryablePlaybackError(error: androidx.media3.common.PlaybackException): Boolean {
+        val httpCode = findHttpStatusCode(error)
+        if (httpCode != null) {
+            return com.cadence.podcast.data.sources.YouTubeAudioResolver.isRetryableHttpCode(httpCode)
+        }
+        return error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+            error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+    }
+
+    private fun formatPlaybackError(error: androidx.media3.common.PlaybackException): String {
+        val httpCode = findHttpStatusCode(error)
+        val base = error.localizedMessage?.takeIf { it.isNotBlank() } ?: error.errorCodeName
+        return if (httpCode != null) "Playback error (HTTP $httpCode): $base" else base
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun findHttpStatusCode(error: Throwable?): Int? {
+        var cursor = error
+        var depth = 0
+        while (cursor != null && depth < 8) {
+            if (cursor is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                return cursor.responseCode
+            }
+            cursor = cursor.cause
+            depth++
+        }
+        return null
     }
 
     private fun clearSleepTimer() {

@@ -142,6 +142,13 @@ fun CadenceApp(
         }
     }
 
+    LaunchedEffect(playbackState.errorMessage) {
+        val err = playbackState.errorMessage
+        if (!err.isNullOrBlank() && !playerExpanded) {
+            snackbarHostState.showSnackbar(err)
+        }
+    }
+
     LaunchedEffect(incomingSharedUrl) {
         if (!incomingSharedUrl.isNullOrBlank()) {
             viewModel.addPodcastByUrl(incomingSharedUrl) { podcastId ->
@@ -461,7 +468,8 @@ fun CadenceApp(
                     onDeleteBookmark = viewModel::deleteBookmark,
                     onPlayQueueItem = viewModel::playEpisode,
                     onRemoveQueueItem = viewModel::removeFromQueue,
-                    onOpenShow = { id -> navController.navigate("podcast/$id") }
+                    onOpenShow = { id -> navController.navigate("podcast/$id") },
+                    onRetry = { viewModel.playbackController.retryCurrent() }
                 )
             }
 

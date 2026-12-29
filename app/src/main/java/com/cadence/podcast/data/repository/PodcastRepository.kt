@@ -357,7 +357,10 @@ class PodcastRepository(
     /**
      * Resolves a direct audio-only streaming URI for YouTube episodes (or returns episode unchanged for RSS/local).
      */
-    suspend fun resolvePlayableAudioUri(episode: Episode): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun resolvePlayableAudioUri(
+        episode: Episode,
+        forceRefresh: Boolean = false
+    ): Result<String> = withContext(Dispatchers.IO) {
         val local = episode.localPath?.takeIf {
             it.startsWith("content://") || java.io.File(it).exists()
         }
@@ -367,7 +370,7 @@ class PodcastRepository(
             return@withContext Result.success(episode.audioUrl)
         }
 
-        youTubeAudioResolver.resolveAudio(episode.audioUrl).map { yt ->
+        youTubeAudioResolver.resolveAudio(episode.audioUrl, forceRefresh = forceRefresh).map { yt ->
             if (yt.durationMs > 0L && episode.durationMs == 0L) {
                 episodeDao.updatePosition(episode.id, episode.positionMs, yt.durationMs)
             }

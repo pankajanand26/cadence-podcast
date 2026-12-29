@@ -275,11 +275,12 @@ class CadenceViewModel(
         onOpened: (String) -> Unit
     ) {
         viewModelScope.launch {
-            showToast("Resolving source…")
+            val isSingleYouTube = com.cadence.podcast.data.sources.YouTubeAudioResolver.isYouTubeWatchUrl(rawUrl)
+            showToast(if (isSingleYouTube) "Extracting YouTube audio…" else "Resolving source…")
             repository.resolveAndPreviewPodcast(rawUrl, username, password)
                 .onSuccess { podcast ->
                     repository.setSubscribed(podcast.id, true)
-                    showToast("Added ${podcast.title}")
+                    showToast(if (isSingleYouTube) "Added to YouTube Audio" else "Added ${podcast.title}")
                     onOpened(podcast.id)
                 }
                 .onFailure { showToast(it.message ?: "Failed to add URL") }
@@ -323,6 +324,10 @@ class CadenceViewModel(
         }
 
     fun refreshSinglePodcast(podcast: Podcast) {
+        if (podcast.feedUrl.startsWith("youtube://") || podcast.feedUrl.startsWith("local://")) {
+            showToast("Share or paste a new link to add more items")
+            return
+        }
         viewModelScope.launch {
             _refreshingPodcastIds.update { it + podcast.id }
             try {

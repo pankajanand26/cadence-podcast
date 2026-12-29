@@ -55,7 +55,7 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val app = application as CadenceApplication
-        val okHttpFactory = OkHttpDataSource.Factory(app.container.okHttpClient)
+        val okHttpFactory = OkHttpDataSource.Factory(app.container.mediaHttpClient)
         val dataSourceFactory = DefaultDataSource.Factory(this, okHttpFactory)
 
         val audioAttributes = AudioAttributes.Builder()
@@ -67,6 +67,10 @@ class PlaybackService : MediaSessionService() {
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
+            .build()
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
             .build()
 
         exoPlayer.addListener(object : Player.Listener {

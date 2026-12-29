@@ -101,7 +101,8 @@ fun NowPlayingModal(
     onDeleteBookmark: (String) -> Unit,
     onPlayQueueItem: (Episode) -> Unit,
     onRemoveQueueItem: (String) -> Unit,
-    onOpenShow: (String) -> Unit
+    onOpenShow: (String) -> Unit,
+    onRetry: () -> Unit = {}
 ) {
     val episode = state.currentEpisode ?: return
     val palette = LocalCadencePalette.current
@@ -166,6 +167,38 @@ fun NowPlayingModal(
                         .clickable { showAudioSheet = true }
                         .padding(horizontal = 9.dp, vertical = 6.dp)
                 )
+            }
+
+            if (!state.errorMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.signalRed.copy(alpha = 0.12f))
+                        .border(1.dp, palette.signalRed, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = state.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.signalRed,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "RETRY",
+                        style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .border(1.dp, palette.signalRed, RoundedCornerShape(4.dp))
+                            .clickable(onClick = onRetry)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.weight(1f))

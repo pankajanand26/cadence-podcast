@@ -23,19 +23,56 @@ class AppContainer(application: Application) {
         .followRedirects(true)
         .followSslRedirects(true)
         .addInterceptor { chain ->
-            val request = chain.request().newBuilder()
-                .header("User-Agent", "CadencePodcast/1.0 (Android; RSS/Podcasting2.0)")
-                .build()
-            chain.proceed(request)
+            val req = chain.request()
+            val updated = if (req.header("User-Agent") == null) {
+                req.newBuilder()
+                    .header("User-Agent", "CadencePodcast/1.0 (Android; RSS/Podcasting2.0)")
+                    .build()
+            } else {
+                req
+            }
+            chain.proceed(updated)
+        }
+        .build()
+
+    val youTubeHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .cookieJar(YouTubeAudioResolver.inMemoryCookieJar())
+        .build()
+
+    val mediaHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .addInterceptor { chain ->
+            val req = chain.request()
+            val host = req.url.host
+            val isYouTubeHost = YouTubeAudioResolver.isYouTubeMediaHost(host)
+            val builder = req.newBuilder()
+            if (req.header("User-Agent") == null) {
+                builder.header(
+                    "User-Agent",
+                    if (isYouTubeHost) YouTubeAudioResolver.DEFAULT_USER_AGENT
+                    else "CadencePodcast/1.0 (Android; RSS/Podcasting2.0)"
+                )
+            }
+            if (isYouTubeHost && req.header("Accept") == null) {
+                builder.header("Accept", "*/*")
+            }
+            chain.proceed(builder.build())
         }
         .build()
 
     val database: CadenceDatabase = CadenceDatabase.getInstance(application)
     val settingsStore: SettingsDataStore = SettingsDataStore(application)
-    val youTubeAudioResolver: YouTubeAudioResolver = YouTubeAudioResolver(okHttpClient)
+    val youTubeAudioResolver: YouTubeAudioResolver = YouTubeAudioResolver(youTubeHttpClient)
     val downloadManager: EpisodeDownloadManager = EpisodeDownloadManager(
         context = application,
-        client = okHttpClient,
+        client = mediaHttpClient,
         episodeDao = database.episodeDao(),
         youTubeAudioResolver = youTubeAudioResolver
     )
