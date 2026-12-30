@@ -83,6 +83,8 @@ fun CadenceApp(
     val settings by viewModel.settings.collectAsState()
     val subscribedPodcasts by viewModel.subscribedPodcasts.collectAsState()
     val inboxEpisodes by viewModel.inboxEpisodes.collectAsState()
+    val filteredInbox by viewModel.filteredInbox.collectAsState()
+    val inboxFilter by viewModel.inboxFilter.collectAsState()
     val queueEpisodes by viewModel.queueEpisodes.collectAsState()
     val downloads by viewModel.downloads.collectAsState()
     val savedEpisodes by viewModel.savedEpisodes.collectAsState()
@@ -222,12 +224,14 @@ fun CadenceApp(
                 ) {
                     composable("now") {
                         ListenScreen(
-                            episodes = inboxEpisodes,
+                            episodes = filteredInbox,
                             queue = queueEpisodes,
                             playbackState = playbackState,
                             isRefreshing = isRefreshing,
                             hasSubscriptions = subscribedPodcasts.isNotEmpty(),
                             isDarkTheme = isCurrentlyDark,
+                            inboxFilter = inboxFilter,
+                            onSelectInboxFilter = viewModel::setInboxFilter,
                             onToggleTheme = {
                                 val next = if (isCurrentlyDark) ThemeMode.LIGHT else ThemeMode.DARK
                                 viewModel.updateSettings { it.copy(themeMode = next) }
@@ -246,6 +250,7 @@ fun CadenceApp(
                             onToggleVoiceBoost = { viewModel.playbackController.toggleVoiceBoost() },
                             onExpandStudio = { playerExpanded = true },
                             onQueueEpisode = { viewModel.addToQueue(it.id, playNext = false) },
+                            onPlayNextEpisode = { viewModel.addToQueue(it.id, playNext = true) },
                             onRemoveFromQueue = viewModel::removeFromQueue,
                             onMoveQueueItem = viewModel::moveQueueItem,
                             onClearQueue = viewModel::clearQueue,
@@ -379,6 +384,7 @@ fun CadenceApp(
                             onRefresh = viewModel::refreshSinglePodcast,
                             onSetShowSpeed = viewModel::setShowSpeed,
                             onSetAutoDownload = viewModel::setShowAutoDownload,
+                            onSetSkipRules = viewModel::setShowSkipRules,
                             onPlayEpisode = viewModel::playEpisode,
                             onQueueEpisode = { ep ->
                                 if (ep.id in queuedEpisodeIds) {
@@ -387,6 +393,8 @@ fun CadenceApp(
                                     viewModel.addToQueue(ep.id, playNext = false)
                                 }
                             },
+                            onPlayNextEpisode = { ep -> viewModel.addToQueue(ep.id, playNext = true) },
+                            onRemoveFromQueue = viewModel::removeFromQueue,
                             onAddEpisodeToPlaylist = { playlistPickerEpisode = it },
                             onDownloadEpisode = viewModel::toggleDownload,
                             onTogglePlayed = viewModel::togglePlayed,

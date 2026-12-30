@@ -3,6 +3,7 @@ package com.cadence.podcast.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -57,6 +59,7 @@ import com.cadence.podcast.ui.components.TimelineEpisodeRow
 import com.cadence.podcast.ui.components.VinylPlatterArt
 import com.cadence.podcast.ui.theme.LocalCadencePalette
 import com.cadence.podcast.ui.theme.MonoStyle
+import com.cadence.podcast.ui.viewmodel.InboxFilter
 
 /**
  * Hero Tape Deck + Numbered Editorial Timeline ("NOW"):
@@ -72,6 +75,8 @@ fun ListenScreen(
     isRefreshing: Boolean,
     hasSubscriptions: Boolean,
     isDarkTheme: Boolean,
+    inboxFilter: InboxFilter = InboxFilter.ALL,
+    onSelectInboxFilter: (InboxFilter) -> Unit = {},
     onToggleTheme: () -> Unit,
     onRefresh: () -> Unit,
     onPlayEpisode: (Episode) -> Unit,
@@ -82,6 +87,7 @@ fun ListenScreen(
     onToggleVoiceBoost: () -> Unit,
     onExpandStudio: () -> Unit,
     onQueueEpisode: (Episode) -> Unit,
+    onPlayNextEpisode: (Episode) -> Unit = {},
     onRemoveFromQueue: (String) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
     onClearQueue: () -> Unit,
@@ -98,8 +104,12 @@ fun ListenScreen(
     val queueIndexById = remember(queue) {
         queue.mapIndexed { index, episode -> episode.id to index }.toMap()
     }
-    val orderedFeed = remember(queue, episodes, queueIndexById) {
-        queue + episodes.filterNot { it.id in queueIndexById }
+    val orderedFeed = remember(queue, episodes, queueIndexById, inboxFilter) {
+        if (inboxFilter == InboxFilter.ALL) {
+            queue + episodes.filterNot { it.id in queueIndexById }
+        } else {
+            episodes
+        }
     }
     val deckEpisode = playbackState.currentEpisode ?: orderedFeed.firstOrNull()
 
@@ -363,6 +373,39 @@ fun ListenScreen(
                 thickness = 1.dp,
                 color = MaterialTheme.colorScheme.onBackground
             )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                InboxFilter.entries.forEach { filterOpt ->
+                    val selected = filterOpt == inboxFilter
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (selected) palette.volt else palette.keySurface)
+                            .border(
+                                1.dp,
+                                if (selected) palette.onVolt else palette.hairline,
+                                RoundedCornerShape(4.dp)
+                            )
+                            .clickable { onSelectInboxFilter(filterOpt) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = filterOpt.label.uppercase(),
+                            style = MonoStyle.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) palette.onVolt else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
         }
 
         if (!hasSubscriptions && queue.isEmpty()) {
@@ -372,6 +415,15 @@ fun ListenScreen(
                     subtitle = "Tune into live directories, YouTube channels, or paste any RSS feed in Find.",
                     actionLabel = "Open tuner",
                     onAction = onGoToSearch
+                )
+            }
+        } else if (orderedFeed.isEmpty() && inboxFilter != InboxFilter.ALL) {
+            item {
+                EmptyStateMessage(
+                    title = "No ${inboxFilter.label.lowercase()} episodes",
+                    subtitle = "Switch back to All to see queued and recent episodes.",
+                    actionLabel = "Show all",
+                    onAction = { onSelectInboxFilter(InboxFilter.ALL) }
                 )
             }
         } else if (orderedFeed.isEmpty()) {
@@ -473,9 +525,11 @@ fun ListenScreen(
                 Spacer(modifier = Modifier.height(18.dp))
                 HorizontalDivider(thickness = 1.dp, color = palette.hairline)
                 ActionLine("LOAD & PLAY") { onPlayEpisode(ep); sheetEpisode = null }
-                ActionLine(if (isQueued) "REMOVE FROM QUEUE" else "PLAY NEXT") {
-                    if (isQueued) onRemoveFromQueue(ep.id) else onQueueEpisode(ep)
-                    sheetEpisode = null
+                ActionLine("PLAY NEXT") { onPlayNextEpisode(ep); sheetEpisode = null }
+                if (isQueued) {
+                    ActionLine("REMOVE FROM QUEUE") { onRemoveFromQueue(ep.id); sheetEpisode = null }
+                } else {
+                    ActionLine("ADD TO QUEUE") { onQueueEpisode(ep); sheetEpisode = null }
                 }
                 ActionLine("ADD TO PLAYLIST") { onAddEpisodeToPlaylist(ep); sheetEpisode = null }
                 ActionLine(if (ep.isSaved) "REMOVE FAVOURITE" else "ADD TO FAVOURITES") {

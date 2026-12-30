@@ -93,10 +93,12 @@ class SettingsDataStore(private val context: Context) {
         }
     }
 
-    suspend fun update(transform: (AppSettings) -> AppSettings) {
+    suspend fun update(transform: (AppSettings) -> AppSettings): AppSettings {
+        var updated = AppSettings()
         context.cadenceDataStore.edit { prefs ->
             val current = readSettings(prefs)
             val next = transform(current)
+            updated = next
             prefs[Keys.THEME_MODE] = next.themeMode.name
             prefs[Keys.REGION_CODE] = next.regionCode
             prefs[Keys.DEFAULT_SPEED] = next.defaultPlaybackSpeed
@@ -112,5 +114,6 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.CONTINUOUS_QUEUE] = next.continuousQueuePlayback
             prefs[Keys.REPEAT_MODE] = next.repeatMode.name
         }
+        return updated
     }
 }

@@ -3,6 +3,7 @@ package com.cadence.podcast.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,10 +19,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,6 +49,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.cadence.podcast.data.model.AppSettings
+import com.cadence.podcast.data.model.AutoDownloadPolicy
+import com.cadence.podcast.data.model.SUPPORTED_REGIONS
 import com.cadence.podcast.data.model.SourceConfig
 import com.cadence.podcast.data.model.SourceType
 import com.cadence.podcast.data.model.ThemeMode
@@ -75,6 +80,7 @@ fun SourcesScreen(
 ) {
     val palette = LocalCadencePalette.current
     var editingSource by remember { mutableStateOf<SourceConfig?>(null) }
+    var showClearDownloadsConfirm by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -180,9 +186,67 @@ fun SourcesScreen(
             Spacer(modifier = Modifier.height(24.dp))
             SectionTag("PLAYBACK ENGINE")
             HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 1.dp, color = MaterialTheme.colorScheme.onBackground)
+            OptionChipRow(
+                title = "Default speed",
+                options = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f),
+                selected = settings.defaultPlaybackSpeed,
+                labelFor = { "${it}×" },
+                onSelect = { spd -> onUpdateSettings { it.copy(defaultPlaybackSpeed = spd) } }
+            )
+            OptionChipRow(
+                title = "Skip back",
+                options = listOf(5, 10, 15, 30, 45),
+                selected = settings.skipBackSeconds,
+                labelFor = { "${it}S" },
+                onSelect = { sec -> onUpdateSettings { it.copy(skipBackSeconds = sec) } }
+            )
+            OptionChipRow(
+                title = "Skip forward",
+                options = listOf(10, 15, 30, 45, 60),
+                selected = settings.skipForwardSeconds,
+                labelFor = { "${it}S" },
+                onSelect = { sec -> onUpdateSettings { it.copy(skipForwardSeconds = sec) } }
+            )
             SwitchLine("Trim silence", settings.trimSilence) { v -> onUpdateSettings { it.copy(trimSilence = v) } }
             SwitchLine("Voice boost", settings.voiceBoost) { v -> onUpdateSettings { it.copy(voiceBoost = v) } }
             SwitchLine("Auto-advance queue", settings.continuousQueuePlayback) { v -> onUpdateSettings { it.copy(continuousQueuePlayback = v) } }
+            SwitchLine("Stream on cellular data", settings.streamOnCellular) { v -> onUpdateSettings { it.copy(streamOnCellular = v) } }
+        }
+
+        item {
+            Spacer(modifier = Modifier.height(24.dp))
+            SectionTag("AUTOMATION & REGION")
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 1.dp, color = MaterialTheme.colorScheme.onBackground)
+            OptionChipRow(
+                title = "Auto-download",
+                options = AutoDownloadPolicy.entries.toList(),
+                selected = settings.autoDownloadPolicy,
+                labelFor = { it.label.uppercase() },
+                onSelect = { policy -> onUpdateSettings { it.copy(autoDownloadPolicy = policy) } }
+            )
+            OptionChipRow(
+                title = "Refresh interval",
+                options = listOf(1, 2, 4, 8, 12, 24),
+                selected = settings.refreshIntervalHours,
+                labelFor = { "${it}H" },
+                onSelect = { hrs -> onUpdateSettings { it.copy(refreshIntervalHours = hrs) } }
+            )
+            OptionChipRow(
+                title = "Keep latest episodes",
+                options = listOf(1, 3, 5, 10),
+                selected = settings.keepLatestEpisodesPerShow,
+                labelFor = { "$it" },
+                onSelect = { count -> onUpdateSettings { it.copy(keepLatestEpisodesPerShow = count) } }
+            )
+            OptionChipRow(
+                title = "Charts region",
+                options = SUPPORTED_REGIONS.map { it.code },
+                selected = settings.regionCode,
+                labelFor = { code ->
+                    SUPPORTED_REGIONS.firstOrNull { it.code == code }?.let { "${it.code.uppercase()} · ${it.name}" } ?: code.uppercase()
+                },
+                onSelect = { code -> onUpdateSettings { it.copy(regionCode = code) } }
+            )
             SwitchLine("Auto-delete played", settings.autoDeletePlayed) { v -> onUpdateSettings { it.copy(autoDeletePlayed = v) } }
         }
 
@@ -194,9 +258,38 @@ fun SourcesScreen(
             LinkLine("EXPORT OPML", onExportOpml)
             LinkLine("IMPORT LOCAL AUDIO", onImportLocalAudio)
             LinkLine("CLEAN PLAYED DOWNLOADS", onCleanupPlayed)
-            LinkLine("CLEAR ALL DOWNLOADS", onClearAllDownloads)
-            Spacer(modifier = Modifier.height(40.dp))
+            LinkLine("CLEAR ALL DOWNLOADS") { showClearDownloadsConfirm = true }
+            Spacer(modifier = Modifier.height(144.dp))
         }
+    }
+
+    if (showClearDownloadsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearDownloadsConfirm = false },
+            title = { Text("CLEAR DOWNLOADS", style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold)) },
+            text = { Text("Delete all downloaded episodes (${TimeUtils.formatFileSize(downloadedBytes)}) from offline storage?") },
+            confirmButton = {
+                Text(
+                    text = "DELETE ALL",
+                    style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold),
+                    modifier = Modifier
+                        .clickable {
+                            showClearDownloadsConfirm = false
+                            onClearAllDownloads()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            },
+            dismissButton = {
+                Text(
+                    text = "CANCEL",
+                    style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+                    modifier = Modifier
+                        .clickable { showClearDownloadsConfirm = false }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        )
     }
 
     editingSource?.let { config ->
@@ -207,6 +300,52 @@ fun SourcesScreen(
             onSyncNow = { editingSource = null; onSyncGPodder() }
         )
     }
+}
+
+@Composable
+private fun <T> OptionChipRow(
+    title: String,
+    options: List<T>,
+    selected: T,
+    labelFor: (T) -> String,
+    onSelect: (T) -> Unit
+) {
+    val palette = LocalCadencePalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            options.forEach { opt ->
+                val isSelected = opt == selected
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (isSelected) palette.volt else palette.keySurface)
+                        .border(1.dp, if (isSelected) palette.onVolt else palette.hairline, RoundedCornerShape(4.dp))
+                        .clickable { onSelect(opt) }
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = labelFor(opt),
+                        style = MonoStyle.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = if (isSelected) palette.onVolt else MaterialTheme.colorScheme.onBackground
+                        )
+                    )
+                }
+            }
+        }
+    }
+    HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 1.dp, color = palette.hairline)
 }
 
 @Composable

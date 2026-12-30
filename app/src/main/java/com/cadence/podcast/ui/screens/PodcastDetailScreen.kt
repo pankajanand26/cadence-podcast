@@ -65,8 +65,11 @@ fun PodcastDetailScreen(
     onRefresh: (Podcast) -> Unit,
     onSetShowSpeed: (String, Float?) -> Unit,
     onSetAutoDownload: (String, Boolean) -> Unit,
+    onSetSkipRules: (String, Int, Int) -> Unit = { _, _, _ -> },
     onPlayEpisode: (Episode) -> Unit,
     onQueueEpisode: (Episode) -> Unit,
+    onPlayNextEpisode: (Episode) -> Unit = {},
+    onRemoveFromQueue: (String) -> Unit = {},
     onAddEpisodeToPlaylist: (Episode) -> Unit,
     onDownloadEpisode: (Episode) -> Unit,
     onTogglePlayed: (Episode) -> Unit,
@@ -267,8 +270,14 @@ fun PodcastDetailScreen(
                 Text(ep.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(modifier = Modifier.height(14.dp))
                 HorizontalDivider(thickness = 1.dp, color = palette.hairline)
+                val isEpQueued = ep.id in queuedEpisodeIds
                 DetailActionLine("LOAD & PLAY") { onPlayEpisode(ep); sheetEpisode = null }
-                DetailActionLine("PLAY NEXT") { onQueueEpisode(ep); sheetEpisode = null }
+                DetailActionLine("PLAY NEXT") { onPlayNextEpisode(ep); sheetEpisode = null }
+                if (isEpQueued) {
+                    DetailActionLine("REMOVE FROM QUEUE") { onRemoveFromQueue(ep.id); sheetEpisode = null }
+                } else {
+                    DetailActionLine("ADD TO QUEUE") { onQueueEpisode(ep); sheetEpisode = null }
+                }
                 DetailActionLine("ADD TO PLAYLIST") { onAddEpisodeToPlaylist(ep); sheetEpisode = null }
                 DetailActionLine(if (ep.isSaved) "REMOVE FAVOURITE" else "ADD TO FAVOURITES") {
                     onToggleSaved(ep); sheetEpisode = null
@@ -324,6 +333,18 @@ fun PodcastDetailScreen(
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(14.dp))
+                SkipRuleStepper(
+                    label = "SKIP INTRO",
+                    seconds = podcast.skipIntroSeconds,
+                    onAdjust = { next -> onSetSkipRules(podcast.id, next, podcast.skipOutroSeconds) }
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                SkipRuleStepper(
+                    label = "SKIP OUTRO",
+                    seconds = podcast.skipOutroSeconds,
+                    onAdjust = { next -> onSetSkipRules(podcast.id, podcast.skipIntroSeconds, next) }
+                )
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
                     "REFRESH FEED →",
@@ -331,6 +352,69 @@ fun PodcastDetailScreen(
                     modifier = Modifier.clickable { showMenu = false; onRefresh(podcast) }.padding(vertical = 12.dp)
                 )
                 Spacer(modifier = Modifier.height(22.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkipRuleStepper(
+    label: String,
+    seconds: Int,
+    onAdjust: (Int) -> Unit
+) {
+    val palette = LocalCadencePalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(palette.keySurface)
+                    .border(1.dp, palette.hairline, RoundedCornerShape(4.dp))
+                    .clickable(enabled = seconds > 0) { onAdjust((seconds - 5).coerceAtLeast(0)) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    "-5S",
+                    style = MonoStyle.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = if (seconds > 0) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    )
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (seconds > 0) palette.volt else palette.keySurface)
+                    .border(1.dp, if (seconds > 0) palette.onVolt else palette.hairline, RoundedCornerShape(4.dp))
+                    .clickable(enabled = seconds > 0) { onAdjust(0) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "${seconds}S",
+                    style = MonoStyle.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = if (seconds > 0) palette.onVolt else MaterialTheme.colorScheme.onBackground
+                    )
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(palette.keySurface)
+                    .border(1.dp, palette.hairline, RoundedCornerShape(4.dp))
+                    .clickable(enabled = seconds < 300) { onAdjust((seconds + 5).coerceAtMost(300)) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text("+5S", style = MonoStyle.copy(fontWeight = FontWeight.Bold))
             }
         }
     }

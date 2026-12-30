@@ -9,6 +9,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.cadence.podcast.data.domain.QueueOperations
+import com.cadence.podcast.data.domain.SkipRulesEvaluator
 import com.cadence.podcast.data.model.Episode
 import com.cadence.podcast.data.model.PlaybackState
 import com.cadence.podcast.data.model.SleepTimerOption
@@ -164,11 +165,12 @@ class PlaybackController(
             val settings = repository.settingsStore.settingsFlow.first()
             val show = repository.getPodcastOnce(episode.podcastId)
             val speed = show?.playbackSpeedOverride ?: settings.defaultPlaybackSpeed
-            val startPos = when {
-                episode.positionMs > 0L && !episode.isPlayed -> episode.positionMs
-                (show?.skipIntroSeconds ?: 0) > 0 -> (show!!.skipIntroSeconds * 1000L)
-                else -> 0L
-            }
+            val startPos = SkipRulesEvaluator.resolveStartPositionMs(
+                episodePositionMs = episode.positionMs,
+                isPlayed = episode.isPlayed,
+                durationMs = episode.durationMs,
+                skipIntroSeconds = show?.skipIntroSeconds ?: 0
+            )
 
             val mediaItem = PlaybackService.buildMediaItem(episode, overrideUri = resolvedUri)
             mc.setMediaItem(mediaItem)
@@ -178,6 +180,11 @@ class PlaybackController(
             sendCustomToggle(
                 PlaybackService.CMD_SET_STOP_AT_END_OF_EPISODE,
                 _state.value.sleepTimerOption == SleepTimerOption.END_OF_EPISODE
+            )
+            sendCustomInt(
+                PlaybackService.CMD_SET_SKIP_OUTRO_SECONDS,
+                PlaybackService.ARG_SECONDS,
+                show?.skipOutroSeconds ?: 0
             )
             mc.prepare()
             if (startPos > 0L) mc.seekTo(startPos)
@@ -355,19 +362,53 @@ class PlaybackController(
         }
     }
 
-    fun toggleTrimSilence() {
-        val next = !_state.value.trimSilence
-        sendCustomToggle(PlaybackService.CMD_SET_TRIM_SILENCE, next)
-        _state.update { it.copy(trimSilence = next) }
-        scope.launch { repository.settingsStore.update { it.copy(trimSilence = next) } }
+    fun applyDefaultSpeedIfNoOverride(defaultSpeed: Float) {
+        val clamped = defaultSpeed.coerceIn(0.5f, 3.0f)
+        scope.launch {
+            val ep = _state.value.currentEpisode
+            val showOverride = ep?.let { repository.getPodcastOnce(it.podcastId)?.playbackSpeedOverride }
+            if (showOverride == null) {
+                controller?.playbackParameters = PlaybackParameters(clamped)
+                _state.update { it.copy(playbackSpeed = clamped) }
+            }
+        }
     }
 
-    fun toggleVoiceBoost() {
-        val next = !_state.value.voiceBoost
-        sendCustomToggle(PlaybackService.CMD_SET_VOICE_BOOST, next)
-        _state.update { it.copy(voiceBoost = next) }
-        scope.launch { repository.settingsStore.update { it.copy(voiceBoost = next) } }
+    fun setCurrentShowSpeedIfPlaying(podcastId: String, speedOverride: Float?, defaultSpeed: Float) {
+        if (_state.value.currentEpisode?.podcastId != podcastId) return
+        val target = (speedOverride ?: defaultSpeed).coerceIn(0.5f, 3.0f)
+        controller?.playbackParameters = PlaybackParameters(target)
+        _state.update { it.copy(playbackSpeed = target) }
     }
+
+    fun setCurrentShowOutroIfPlaying(podcastId: String, outroSeconds: Int) {
+        if (_state.value.currentEpisode?.podcastId != podcastId) return
+        sendCustomInt(
+            PlaybackService.CMD_SET_SKIP_OUTRO_SECONDS,
+            PlaybackService.ARG_SECONDS,
+            outroSeconds.coerceAtLeast(0)
+        )
+    }
+
+    fun setTrimSilence(enabled: Boolean, persist: Boolean = true) {
+        sendCustomToggle(PlaybackService.CMD_SET_TRIM_SILENCE, enabled)
+        _state.update { it.copy(trimSilence = enabled) }
+        if (persist) {
+            scope.launch { repository.settingsStore.update { it.copy(trimSilence = enabled) } }
+        }
+    }
+
+    fun setVoiceBoost(enabled: Boolean, persist: Boolean = true) {
+        sendCustomToggle(PlaybackService.CMD_SET_VOICE_BOOST, enabled)
+        _state.update { it.copy(voiceBoost = enabled) }
+        if (persist) {
+            scope.launch { repository.settingsStore.update { it.copy(voiceBoost = enabled) } }
+        }
+    }
+
+    fun toggleTrimSilence() = setTrimSilence(!_state.value.trimSilence, persist = true)
+
+    fun toggleVoiceBoost() = setVoiceBoost(!_state.value.voiceBoost, persist = true)
 
     fun setSleepTimer(option: SleepTimerOption) {
         sleepTimerJob?.cancel()
@@ -458,6 +499,11 @@ class PlaybackController(
 
     private fun sendCustomToggle(action: String, enabled: Boolean) {
         val bundle = Bundle().apply { putBoolean(PlaybackService.ARG_ENABLED, enabled) }
+        controller?.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), bundle)
+    }
+
+    private fun sendCustomInt(action: String, key: String, value: Int) {
+        val bundle = Bundle().apply { putInt(key, value) }
         controller?.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), bundle)
     }
 

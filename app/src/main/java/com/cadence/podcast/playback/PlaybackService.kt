@@ -21,6 +21,7 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.cadence.podcast.CadenceApplication
 import com.cadence.podcast.MainActivity
+import com.cadence.podcast.data.domain.SkipRulesEvaluator
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -60,6 +61,11 @@ class PlaybackService : MediaSessionService() {
     @Volatile
     private var stopAtEndOfEpisode: Boolean = false
 
+    @Volatile
+    private var currentEpisodeSkipOutroSeconds: Int = 0
+
+    private var outroSkippedEpisodeId: String? = null
+
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
@@ -89,8 +95,21 @@ class PlaybackService : MediaSessionService() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 flushListeningDelta(completed = false)
+                outroSkippedEpisodeId = null
+                val nextId = mediaItem?.mediaId
+                if (nextId != null) {
+                    serviceScope.launch {
+                        val ep = app.container.repository.getEpisode(nextId)
+                        val show = ep?.let { app.container.repository.getPodcastOnce(it.podcastId) }
+                        if (player?.currentMediaItem?.mediaId == nextId) {
+                            currentEpisodeSkipOutroSeconds = show?.skipOutroSeconds ?: 0
+                        }
+                    }
+                } else {
+                    currentEpisodeSkipOutroSeconds = 0
+                }
                 if (exoPlayer.isPlaying) {
-                    activeListenEpisodeId = mediaItem?.mediaId
+                    activeListenEpisodeId = nextId
                     activeListenStartElapsedMs = android.os.SystemClock.elapsedRealtime()
                 }
             }
@@ -101,47 +120,8 @@ class PlaybackService : MediaSessionService() {
                 }
                 if (playbackState == Player.STATE_ENDED) {
                     val finishedId = exoPlayer.currentMediaItem?.mediaId ?: return
-                    val shouldStopForSleepTimer = stopAtEndOfEpisode
-                    if (shouldStopForSleepTimer) {
-                        stopAtEndOfEpisode = false
-                    }
-                    flushListeningDelta(completed = true, overrideEpisodeId = finishedId)
-                    serviceScope.launch {
-                        val settings = app.container.settingsStore.settingsFlow.first()
-                        val shouldMarkPlayed = shouldStopForSleepTimer ||
-                            settings.repeatMode != com.cadence.podcast.data.model.RepeatMode.REPEAT_ONE
-                        if (shouldMarkPlayed) {
-                            app.container.repository.markPlayed(finishedId, true)
-                        }
-                        if (shouldStopForSleepTimer) {
-                            exoPlayer.pause()
-                            app.container.playbackController.onEndOfEpisodeSleepTimerTriggered()
-                            return@launch
-                        }
-                        if (settings.repeatMode == com.cadence.podcast.data.model.RepeatMode.REPEAT_ONE) {
-                            exoPlayer.seekTo(0L)
-                            exoPlayer.play()
-                            return@launch
-                        }
-                        val next = app.container.repository.resolveNextInQueue(
-                            finishedEpisodeId = finishedId,
-                            continuousQueuePlayback = settings.continuousQueuePlayback,
-                            repeatMode = settings.repeatMode
-                        )
-                        if (next != null) {
-                            val nextUri = app.container.repository.resolvePlayableAudioUri(next).getOrNull()
-                            if (nextUri != null) {
-                                val nextItem = buildMediaItem(next, overrideUri = nextUri)
-                                exoPlayer.setMediaItem(nextItem)
-                                exoPlayer.prepare()
-                                val startPos = if (settings.repeatMode == com.cadence.podcast.data.model.RepeatMode.REPEAT_ALL) 0L else next.positionMs
-                                exoPlayer.seekTo(startPos)
-                                exoPlayer.play()
-                                app.container.settingsStore.setLastEpisodeId(next.id)
-                                app.container.playbackController.syncCurrentEpisode(next, startPos)
-                            }
-                        }
-                    }
+                    if (outroSkippedEpisodeId == finishedId) return
+                    handleEpisodeCompleted(finishedId = finishedId, fromOutroSkip = false)
                 }
             }
 
@@ -216,6 +196,10 @@ class PlaybackService : MediaSessionService() {
                         CMD_SET_STOP_AT_END_OF_EPISODE -> {
                             stopAtEndOfEpisode = args.getBoolean(ARG_ENABLED, false)
                         }
+                        CMD_SET_SKIP_OUTRO_SECONDS -> {
+                            currentEpisodeSkipOutroSeconds = args.getInt(ARG_SECONDS, 0).coerceAtLeast(0)
+                            outroSkippedEpisodeId = null
+                        }
                     }
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
@@ -249,12 +233,91 @@ class PlaybackService : MediaSessionService() {
         persistJob = serviceScope.launch {
             var tick = 0
             while (true) {
-                saveCurrentPositionOnce()
-                tick++
-                if (tick % 4 == 0 && player?.isPlaying == true) {
+                val exo = player
+                val epId = exo?.currentMediaItem?.mediaId
+                val pos = exo?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                val dur = exo?.duration?.takeIf { it > 0L } ?: 0L
+                if (
+                    exo?.isPlaying == true &&
+                    epId != null &&
+                    epId != outroSkippedEpisodeId &&
+                    SkipRulesEvaluator.shouldSkipOutro(pos, dur, currentEpisodeSkipOutroSeconds)
+                ) {
+                    outroSkippedEpisodeId = epId
+                    handleEpisodeCompleted(finishedId = epId, fromOutroSkip = true)
+                    break
+                }
+                if (tick % 4 == 0) {
+                    saveCurrentPositionOnce()
+                }
+                if (tick > 0 && tick % 16 == 0 && exo?.isPlaying == true) {
                     flushListeningDelta(completed = false, keepActiveSession = true)
                 }
-                delay(4_000L)
+                tick++
+                delay(1_000L)
+            }
+        }
+    }
+
+    private fun handleEpisodeCompleted(finishedId: String, fromOutroSkip: Boolean) {
+        val exoPlayer = player ?: return
+        val app = application as CadenceApplication
+        val shouldStopForSleepTimer = stopAtEndOfEpisode
+        if (shouldStopForSleepTimer) {
+            stopAtEndOfEpisode = false
+        }
+        flushListeningDelta(completed = true, overrideEpisodeId = finishedId)
+        serviceScope.launch {
+            val settings = app.container.settingsStore.settingsFlow.first()
+            val shouldMarkPlayed = shouldStopForSleepTimer ||
+                settings.repeatMode != com.cadence.podcast.data.model.RepeatMode.REPEAT_ONE
+            if (shouldMarkPlayed) {
+                app.container.repository.markPlayed(finishedId, true)
+            }
+            if (shouldStopForSleepTimer) {
+                exoPlayer.pause()
+                app.container.playbackController.onEndOfEpisodeSleepTimerTriggered()
+                return@launch
+            }
+            if (settings.repeatMode == com.cadence.podcast.data.model.RepeatMode.REPEAT_ONE) {
+                outroSkippedEpisodeId = null
+                exoPlayer.seekTo(0L)
+                exoPlayer.play()
+                return@launch
+            }
+            val next = app.container.repository.resolveNextInQueue(
+                finishedEpisodeId = finishedId,
+                continuousQueuePlayback = settings.continuousQueuePlayback,
+                repeatMode = settings.repeatMode
+            )
+            if (next != null) {
+                val nextUri = app.container.repository.resolvePlayableAudioUri(next)
+                    .getOrElse { err ->
+                        exoPlayer.pause()
+                        app.container.playbackController.onPlaybackErrorMessage(
+                            next.id,
+                            err.message ?: "Unable to play next episode"
+                        )
+                        return@launch
+                    }
+                val nextShow = app.container.repository.getPodcastOnce(next.podcastId)
+                val startPos = SkipRulesEvaluator.resolveStartPositionMs(
+                    episodePositionMs = if (settings.repeatMode == com.cadence.podcast.data.model.RepeatMode.REPEAT_ALL) 0L else next.positionMs,
+                    isPlayed = next.isPlayed || settings.repeatMode == com.cadence.podcast.data.model.RepeatMode.REPEAT_ALL,
+                    durationMs = next.durationMs,
+                    skipIntroSeconds = nextShow?.skipIntroSeconds ?: 0
+                )
+                currentEpisodeSkipOutroSeconds = nextShow?.skipOutroSeconds ?: 0
+                outroSkippedEpisodeId = null
+                val nextItem = buildMediaItem(next, overrideUri = nextUri)
+                exoPlayer.setMediaItem(nextItem)
+                exoPlayer.prepare()
+                if (startPos > 0L) exoPlayer.seekTo(startPos)
+                exoPlayer.play()
+                app.container.settingsStore.setLastEpisodeId(next.id)
+                app.container.playbackController.syncCurrentEpisode(next, startPos)
+            } else if (fromOutroSkip) {
+                exoPlayer.pause()
             }
         }
     }
@@ -385,7 +448,9 @@ class PlaybackService : MediaSessionService() {
         const val CMD_SET_TRIM_SILENCE = "com.cadence.podcast.SET_TRIM_SILENCE"
         const val CMD_SET_VOICE_BOOST = "com.cadence.podcast.SET_VOICE_BOOST"
         const val CMD_SET_STOP_AT_END_OF_EPISODE = "com.cadence.podcast.SET_STOP_AT_END_OF_EPISODE"
+        const val CMD_SET_SKIP_OUTRO_SECONDS = "com.cadence.podcast.SET_SKIP_OUTRO_SECONDS"
         const val ARG_ENABLED = "enabled"
+        const val ARG_SECONDS = "seconds"
 
         @Volatile
         private var voiceBoostEnabled: Boolean = false

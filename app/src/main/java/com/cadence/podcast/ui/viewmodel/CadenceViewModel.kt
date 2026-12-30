@@ -446,11 +446,23 @@ class CadenceViewModel(
     }
 
     fun setShowSpeed(podcastId: String, speed: Float?) {
-        viewModelScope.launch { repository.setPodcastSpeed(podcastId, speed) }
+        viewModelScope.launch {
+            repository.setPodcastSpeed(podcastId, speed)
+            playbackController.setCurrentShowSpeedIfPlaying(podcastId, speed, settings.value.defaultPlaybackSpeed)
+        }
     }
 
     fun setShowAutoDownload(podcastId: String, enabled: Boolean) {
         viewModelScope.launch { repository.setPodcastAutoDownload(podcastId, enabled) }
+    }
+
+    fun setShowSkipRules(podcastId: String, introSeconds: Int, outroSeconds: Int) {
+        val safeIntro = introSeconds.coerceAtLeast(0)
+        val safeOutro = outroSeconds.coerceAtLeast(0)
+        viewModelScope.launch {
+            repository.setPodcastSkipRules(podcastId, safeIntro, safeOutro)
+            playbackController.setCurrentShowOutroIfPlaying(podcastId, safeOutro)
+        }
     }
 
     fun playEpisode(episode: Episode) {
@@ -674,7 +686,25 @@ class CadenceViewModel(
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        viewModelScope.launch { repository.settingsStore.update(transform) }
+        viewModelScope.launch {
+            val previous = settings.value
+            val updated = repository.settingsStore.update(transform)
+            if (updated.trimSilence != previous.trimSilence) {
+                playbackController.setTrimSilence(updated.trimSilence, persist = false)
+            }
+            if (updated.voiceBoost != previous.voiceBoost) {
+                playbackController.setVoiceBoost(updated.voiceBoost, persist = false)
+            }
+            if (updated.defaultPlaybackSpeed != previous.defaultPlaybackSpeed) {
+                playbackController.applyDefaultSpeedIfNoOverride(updated.defaultPlaybackSpeed)
+            }
+            if (updated.refreshIntervalHours != previous.refreshIntervalHours) {
+                repository.scheduleBackgroundRefresh(updated.refreshIntervalHours)
+            }
+            if (updated.regionCode != previous.regionCode) {
+                refreshTopCharts(updated.regionCode)
+            }
+        }
     }
 
     fun syncGPodder() {

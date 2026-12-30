@@ -595,3 +595,48 @@ object AutoDownloadPolicyEvaluator {
     }
 }
 
+object StreamingPolicyEvaluator {
+    fun shouldBlockForCellular(
+        hasLocalFile: Boolean,
+        audioUrl: String,
+        streamOnCellular: Boolean,
+        hasActiveNetwork: Boolean,
+        isUnmeteredNetwork: Boolean
+    ): Boolean {
+        if (hasLocalFile ||
+            audioUrl.startsWith("local://", ignoreCase = true) ||
+            audioUrl.startsWith("content://", ignoreCase = true)
+        ) {
+            return false
+        }
+        if (streamOnCellular) return false
+        return hasActiveNetwork && !isUnmeteredNetwork
+    }
+}
+
+object SkipRulesEvaluator {
+    fun resolveStartPositionMs(
+        episodePositionMs: Long,
+        isPlayed: Boolean,
+        durationMs: Long,
+        skipIntroSeconds: Int
+    ): Long {
+        if (episodePositionMs > 0L && !isPlayed) return episodePositionMs
+        val introMs = skipIntroSeconds.coerceAtLeast(0) * 1000L
+        if (introMs <= 0L) return 0L
+        return if (durationMs > 0L && introMs >= durationMs) 0L else introMs
+    }
+
+    fun shouldSkipOutro(
+        positionMs: Long,
+        durationMs: Long,
+        skipOutroSeconds: Int
+    ): Boolean {
+        val outroMs = skipOutroSeconds.coerceAtLeast(0) * 1000L
+        if (outroMs <= 0L || durationMs <= 0L) return false
+        val cutoffMs = (durationMs - outroMs).coerceAtLeast(0L)
+        return cutoffMs > 0L && positionMs >= cutoffMs
+    }
+}
+
+

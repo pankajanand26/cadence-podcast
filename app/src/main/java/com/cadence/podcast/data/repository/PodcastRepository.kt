@@ -8,6 +8,7 @@ import android.provider.OpenableColumns
 import com.cadence.podcast.data.domain.AutoDownloadPolicyEvaluator
 import com.cadence.podcast.data.domain.PlaylistOperations
 import com.cadence.podcast.data.domain.QueueOperations
+import com.cadence.podcast.data.domain.StreamingPolicyEvaluator
 import com.cadence.podcast.data.domain.SubscriptionMatcher
 import com.cadence.podcast.data.local.BookmarkDao
 import com.cadence.podcast.data.local.BookmarkEntity
@@ -58,6 +59,7 @@ import com.cadence.podcast.data.sources.TaddySource
 import com.cadence.podcast.data.sources.UrlAndShareResolver
 import com.cadence.podcast.data.sources.YouTubeAudioResolver
 import com.cadence.podcast.work.EpisodeDownloadManager
+import com.cadence.podcast.work.FeedRefreshWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -469,6 +471,21 @@ class PodcastRepository(
             it.startsWith("content://") || java.io.File(it).exists()
         }
         if (local != null) return@withContext Result.success(local)
+
+        val settings = settingsStore.settingsFlow.first()
+        if (
+            StreamingPolicyEvaluator.shouldBlockForCellular(
+                hasLocalFile = false,
+                audioUrl = episode.audioUrl,
+                streamOnCellular = settings.streamOnCellular,
+                hasActiveNetwork = hasActiveNetwork(),
+                isUnmeteredNetwork = isUnmeteredNetwork()
+            )
+        ) {
+            return@withContext Result.failure(
+                IllegalStateException("Cellular streaming is disabled in Sources. Download episode or connect to Wi-Fi.")
+            )
+        }
 
         if (!YouTubeAudioResolver.isYouTubeWatchUrl(episode.audioUrl)) {
             return@withContext Result.success(episode.audioUrl)
@@ -1102,6 +1119,17 @@ class PodcastRepository(
             saveSourceConfig(cfg.copy(lastSyncMs = System.currentTimeMillis()))
             sync.message
         }
+    }
+
+    fun scheduleBackgroundRefresh(intervalHours: Int) {
+        FeedRefreshWorker.schedule(context, intervalHours)
+    }
+
+    private fun hasActiveNetwork(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     private fun isUnmeteredNetwork(): Boolean {
