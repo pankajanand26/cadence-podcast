@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -44,6 +45,12 @@ interface PodcastDao {
 
     @Query("UPDATE podcasts SET lastUpdatedMs = :updatedMs, latestEpisodeDateMs = :latestEpMs WHERE id = :id")
     suspend fun updateRefreshTimestamps(id: String, updatedMs: Long, latestEpMs: Long)
+
+    @Query("UPDATE podcasts SET lastUpdatedMs = :updatedMs WHERE id = :id")
+    suspend fun updateLastChecked(id: String, updatedMs: Long)
+
+    @Query("UPDATE podcasts SET httpEtag = :etag, httpLastModified = :lastModified WHERE id = :id")
+    suspend fun updateHttpCacheHeaders(id: String, etag: String, lastModified: String)
 
     @Query("DELETE FROM podcasts WHERE id = :id AND isSubscribed = 0")
     suspend fun deleteIfUnsubscribed(id: String)
@@ -99,22 +106,6 @@ interface EpisodeDao {
         """
     )
     fun observeDownloads(): Flow<List<EpisodeWithPodcastRow>>
-
-    @Query(
-        """
-        SELECT e.id, e.podcastId, p.title AS podcastTitle, p.artworkUrl AS podcastArtworkUrl,
-               e.guid, e.title, e.description, e.audioUrl, e.mimeType, e.publishedAtMs,
-               e.durationMs, e.positionMs, e.isPlayed, e.isSaved, e.downloadStatus,
-               e.localPath, e.fileSizeBytes, e.downloadProgress, e.chaptersUrl,
-               e.transcriptUrl, e.transcriptType, e.episodeNumber, e.seasonNumber,
-               e.episodeArtworkUrl, e.linkUrl
-        FROM episodes e
-        INNER JOIN podcasts p ON e.podcastId = p.id
-        WHERE e.positionMs > 15000 AND e.isPlayed = 0
-        ORDER BY e.publishedAtMs DESC
-        """
-    )
-    fun observeInProgress(): Flow<List<EpisodeWithPodcastRow>>
 
     @Query(
         """
@@ -222,6 +213,14 @@ interface QueueDao {
 
     @Query("DELETE FROM queue_items")
     suspend fun clear()
+
+    @Transaction
+    suspend fun replaceQueue(items: List<QueueItemEntity>) {
+        clear()
+        if (items.isNotEmpty()) {
+            upsertAll(items)
+        }
+    }
 }
 
 @Dao
@@ -332,8 +331,34 @@ interface PlaylistDao {
     @Query("DELETE FROM playlist_items WHERE playlistId = :playlistId")
     suspend fun clearItems(playlistId: String)
 
+    @Query(
+        """
+        SELECT pi.playlistId AS playlistId,
+               e.id, e.podcastId, p.title AS podcastTitle, p.artworkUrl AS podcastArtworkUrl,
+               e.guid, e.title, e.description, e.audioUrl, e.mimeType, e.publishedAtMs,
+               e.durationMs, e.positionMs, e.isPlayed, e.isSaved, e.downloadStatus,
+               e.localPath, e.fileSizeBytes, e.downloadProgress, e.chaptersUrl,
+               e.transcriptUrl, e.transcriptType, e.episodeNumber, e.seasonNumber,
+               e.episodeArtworkUrl, e.linkUrl
+        FROM playlist_items pi
+        INNER JOIN episodes e ON pi.episodeId = e.id
+        INNER JOIN podcasts p ON e.podcastId = p.id
+        ORDER BY pi.playlistId ASC, pi.position ASC
+        """
+    )
+    fun observeAllPlaylistEpisodes(): Flow<List<PlaylistEpisodeJoinRow>>
+
     @Query("SELECT playlistId FROM playlist_items WHERE episodeId = :episodeId")
     fun observePlaylistIdsContaining(episodeId: String): Flow<List<String>>
+
+    @Transaction
+    suspend fun replacePlaylistItems(playlistId: String, items: List<PlaylistItemEntity>, updatedAtMs: Long) {
+        clearItems(playlistId)
+        if (items.isNotEmpty()) {
+            upsertItems(items)
+        }
+        touchPlaylist(playlistId, updatedAtMs)
+    }
 }
 
 @Dao
@@ -343,9 +368,6 @@ interface PlaybackEventDao {
 
     @Query("SELECT * FROM playback_events ORDER BY timestampMs DESC")
     fun observeAll(): Flow<List<PlaybackEventEntity>>
-
-    @Query("SELECT * FROM playback_events WHERE timestampMs >= :sinceMs ORDER BY timestampMs DESC")
-    fun observeSince(sinceMs: Long): Flow<List<PlaybackEventEntity>>
 
     @Query("DELETE FROM playback_events")
     suspend fun clearAll()

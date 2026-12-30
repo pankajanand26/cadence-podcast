@@ -86,9 +86,6 @@ class CadenceViewModel(
     val downloads: StateFlow<List<Episode>> = repository.downloadsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val inProgress: StateFlow<List<Episode>> = repository.inProgressFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
     val savedEpisodes: StateFlow<List<Episode>> = repository.savedEpisodesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -369,11 +366,11 @@ class CadenceViewModel(
         _urlImportState.value = UrlImportState()
     }
 
-    private val podcastFlows = java.util.concurrent.ConcurrentHashMap<String, StateFlow<Podcast?>>()
-    private val episodeListFlows = java.util.concurrent.ConcurrentHashMap<String, StateFlow<List<Episode>>>()
-    private val playlistFlows = java.util.concurrent.ConcurrentHashMap<String, StateFlow<Playlist?>>()
-    private val playlistEpisodesFlows = java.util.concurrent.ConcurrentHashMap<String, StateFlow<List<Episode>>>()
-    private val episodePlaylistIdsFlows = java.util.concurrent.ConcurrentHashMap<String, StateFlow<Set<String>>>()
+    private val podcastFlows = BoundedFlowCache<String, StateFlow<Podcast?>>(maxSize = 32)
+    private val episodeListFlows = BoundedFlowCache<String, StateFlow<List<Episode>>>(maxSize = 32)
+    private val playlistFlows = BoundedFlowCache<String, StateFlow<Playlist?>>(maxSize = 32)
+    private val playlistEpisodesFlows = BoundedFlowCache<String, StateFlow<List<Episode>>>(maxSize = 32)
+    private val episodePlaylistIdsFlows = BoundedFlowCache<String, StateFlow<Set<String>>>(maxSize = 64)
 
     fun observePodcast(podcastId: String): StateFlow<Podcast?> =
         podcastFlows.getOrPut(podcastId) {
@@ -718,3 +715,23 @@ class CadenceViewModel(
         }
     }
 }
+
+internal class BoundedFlowCache<K, V>(private val maxSize: Int) {
+    private val map = object : LinkedHashMap<K, V>(maxSize, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean {
+            return size > maxSize
+        }
+    }
+
+    @Synchronized
+    fun getOrPut(key: K, create: () -> V): V {
+        map[key]?.let { return it }
+        val value = create()
+        map[key] = value
+        return value
+    }
+
+    @Synchronized
+    fun size(): Int = map.size
+}
+

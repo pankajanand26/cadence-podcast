@@ -15,6 +15,7 @@ import com.cadence.podcast.data.local.PlaybackEventDao
 import com.cadence.podcast.data.local.PlaybackEventEntity
 import com.cadence.podcast.data.local.PlaylistDao
 import com.cadence.podcast.data.local.PlaylistEntity
+import com.cadence.podcast.data.local.PlaylistEpisodeJoinRow
 import com.cadence.podcast.data.local.PlaylistItemEntity
 import com.cadence.podcast.data.local.PodcastDao
 import com.cadence.podcast.data.local.PodcastEntity
@@ -111,9 +112,6 @@ class PodcastRepository(
     val downloadsFlow: Flow<List<Episode>> =
         episodeDao.observeDownloads().map { list -> list.map { it.toDomain() } }
 
-    val inProgressFlow: Flow<List<Episode>> =
-        episodeDao.observeInProgress().map { list -> list.map { it.toDomain() } }
-
     val savedEpisodesFlow: Flow<List<Episode>> =
         episodeDao.observeSaved().map { list -> list.map { it.toDomain() } }
 
@@ -123,11 +121,17 @@ class PodcastRepository(
     val playlistsWithEpisodesFlow: Flow<List<PlaylistWithEpisodes>> =
         combine(
             playlistDao.observeAllPlaylists(),
-            playlistDao.observeAllItems()
-        ) { playlists, _ ->
+            playlistDao.observeAllPlaylistEpisodes()
+        ) { playlists, joinedRows ->
+            val episodesByPlaylist = joinedRows.groupBy(
+                keySelector = { it.playlistId },
+                valueTransform = { it.toDomain() }
+            )
             playlists.map { entity ->
-                val episodes = playlistDao.getEpisodesForPlaylistOnce(entity.id).map { it.toDomain() }
-                PlaylistWithEpisodes(playlist = entity.toDomain(), episodes = episodes)
+                PlaylistWithEpisodes(
+                    playlist = entity.toDomain(),
+                    episodes = episodesByPlaylist[entity.id].orEmpty()
+                )
             }
         }
 
@@ -220,8 +224,13 @@ class PodcastRepository(
         val results = activeAdapters.map { adapter ->
             async {
                 val cfg = configs[adapter.type] ?: return@async emptyList()
-                runCatching { adapter.search(query, cfg, regionCode, limit = 20) }
-                    .getOrDefault(emptyList())
+                try {
+                    adapter.search(query, cfg, regionCode, limit = 20)
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    emptyList()
+                }
             }
         }.awaitAll().flatten()
 
@@ -444,22 +453,6 @@ class PodcastRepository(
         }
     }
 
-    suspend fun openOrPreviewDiscovered(discovered: DiscoveredPodcast): Result<Podcast> = withContext(Dispatchers.IO) {
-        val preview = ensurePreviewRecord(discovered).getOrElse { return@withContext Result.failure(it) }
-        val existingEpisodes = episodeDao.getLatestForPodcast(preview.id, 1)
-        if (existingEpisodes.isNotEmpty()) {
-            return@withContext Result.success(preview)
-        }
-        val fetched = fetchAndStoreFeed(
-            feedUrl = preview.feedUrl,
-            sourceId = preview.sourceId,
-            subscribe = preview.isSubscribed,
-            fallbackArtwork = preview.artworkUrl,
-            externalId = preview.externalId
-        )
-        if (fetched.isSuccess) fetched else Result.success(preview)
-    }
-
     suspend fun subscribeToDiscovered(discovered: DiscoveredPodcast): Result<Podcast> = withContext(Dispatchers.IO) {
         val preview = ensurePreviewRecord(discovered).getOrElse { return@withContext Result.failure(it) }
         podcastDao.setSubscribed(preview.id, true)
@@ -486,6 +479,7 @@ class PodcastRepository(
             val existing = podcastDao.getByFeedUrl(feedUrl)
             val user = authUsername.ifBlank { existing?.authUsername.orEmpty() }
             val pass = authPassword.ifBlank { existing?.authPassword.orEmpty() }
+            val hasStoredEpisodes = existing != null && episodeDao.getLatestForPodcast(existing.id, 1).isNotEmpty()
 
             val reqBuilder = Request.Builder()
                 .url(feedUrl)
@@ -493,20 +487,48 @@ class PodcastRepository(
             if (user.isNotBlank() && pass.isNotBlank()) {
                 reqBuilder.header("Authorization", Credentials.basic(user, pass))
             }
-
-            val xml = okHttpClient.newCall(reqBuilder.build()).execute().use { res ->
-                if (!res.isSuccessful) throw IllegalStateException("Feed returned HTTP ${res.code}")
-                res.body?.string() ?: throw IllegalStateException("Empty feed body")
+            if (hasStoredEpisodes && existing != null) {
+                if (existing.httpEtag.isNotBlank()) {
+                    reqBuilder.header("If-None-Match", existing.httpEtag)
+                }
+                if (existing.httpLastModified.isNotBlank()) {
+                    reqBuilder.header("If-Modified-Since", existing.httpLastModified)
+                }
             }
 
-            val parsed = RssFeedParser.parse(
-                xmlContent = xml,
-                feedUrl = feedUrl,
-                sourceId = sourceId,
-                existingPodcastId = existing?.id
-            )
-            val mergedPodcast = parsed.podcast.copy(
-                artworkUrl = parsed.podcast.artworkUrl.ifBlank { fallbackArtwork.ifBlank { existing?.artworkUrl.orEmpty() } },
+            var notModified = false
+            var responseEtag = existing?.httpEtag.orEmpty()
+            var responseLastModified = existing?.httpLastModified.orEmpty()
+
+            val parsed = okHttpClient.newCall(reqBuilder.build()).execute().use { res ->
+                if (res.code == 304 && existing != null) {
+                    notModified = true
+                    null
+                } else {
+                    if (!res.isSuccessful) throw IllegalStateException("Feed returned HTTP ${res.code}")
+                    val body = res.body ?: throw IllegalStateException("Empty feed body")
+                    responseEtag = res.header("ETag").orEmpty()
+                    responseLastModified = res.header("Last-Modified").orEmpty()
+                    body.charStream().use { reader ->
+                        RssFeedParser.parse(
+                            reader = reader,
+                            feedUrl = feedUrl,
+                            sourceId = sourceId,
+                            existingPodcastId = existing?.id
+                        )
+                    }
+                }
+            }
+
+            if (notModified && existing != null) {
+                val now = System.currentTimeMillis()
+                podcastDao.updateLastChecked(existing.id, now)
+                return@withContext Result.success(existing.copy(lastUpdatedMs = now).toDomain())
+            }
+
+            val parsedFeed = parsed ?: throw IllegalStateException("Empty feed body")
+            val mergedPodcast = parsedFeed.podcast.copy(
+                artworkUrl = parsedFeed.podcast.artworkUrl.ifBlank { fallbackArtwork.ifBlank { existing?.artworkUrl.orEmpty() } },
                 externalId = existing?.externalId?.ifBlank { externalId } ?: externalId,
                 isSubscribed = existing?.isSubscribed ?: subscribe,
                 playbackSpeedOverride = existing?.playbackSpeedOverride,
@@ -516,14 +538,21 @@ class PodcastRepository(
                 authUsername = user,
                 authPassword = pass
             )
-            podcastDao.upsert(mergedPodcast.toEntity())
-            episodeDao.insertNewEpisodes(parsed.episodes.map { it.toEntity() })
+            podcastDao.upsert(
+                mergedPodcast.toEntity(
+                    httpEtag = responseEtag,
+                    httpLastModified = responseLastModified
+                )
+            )
+            episodeDao.insertNewEpisodes(parsedFeed.episodes.map { it.toEntity() })
             podcastDao.updateRefreshTimestamps(
                 mergedPodcast.id,
                 System.currentTimeMillis(),
                 mergedPodcast.latestEpisodeDateMs
             )
             Result.success(mergedPodcast)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -602,8 +631,7 @@ class PodcastRepository(
         val updatedIds = QueueOperations.add(current.map { it.episodeId }, episodeId, playNext)
         val byId = current.associateBy { it.episodeId }
         val now = System.currentTimeMillis()
-        queueDao.clear()
-        queueDao.upsertAll(
+        queueDao.replaceQueue(
             updatedIds.mapIndexed { idx, id ->
                 byId[id]?.copy(position = idx) ?: QueueItemEntity(id, idx, now)
             }
@@ -623,8 +651,7 @@ class PodcastRepository(
         val updatedIds = QueueOperations.move(items.map { it.episodeId }, fromIndex, toIndex)
         if (updatedIds == items.map { it.episodeId }) return
         val byId = items.associateBy { it.episodeId }
-        queueDao.clear()
-        queueDao.upsertAll(updatedIds.mapIndexedNotNull { idx, id -> byId[id]?.copy(position = idx) })
+        queueDao.replaceQueue(updatedIds.mapIndexedNotNull { idx, id -> byId[id]?.copy(position = idx) })
     }
 
     suspend fun enqueueEpisodes(episodes: List<Episode>, replace: Boolean = false): Int {
@@ -638,19 +665,12 @@ class PodcastRepository(
         )
         val byId = current.associateBy { it.episodeId }
         val now = System.currentTimeMillis()
-        queueDao.clear()
-        queueDao.upsertAll(
+        queueDao.replaceQueue(
             updatedIds.mapIndexed { idx, id ->
                 byId[id]?.copy(position = idx) ?: QueueItemEntity(id, idx, now)
             }
         )
         return if (replace) updatedIds.size else (updatedIds.size - current.size).coerceAtLeast(0)
-    }
-
-    suspend fun popNextInQueue(currentEpisodeId: String): Episode? {
-        queueDao.remove(currentEpisodeId)
-        val nextItem = queueDao.getQueueItemsOnce().firstOrNull() ?: return null
-        return episodeDao.getByIdWithPodcast(nextItem.episodeId)?.toDomain()
     }
 
     suspend fun resolveNextInQueue(
@@ -717,9 +737,11 @@ class PodcastRepository(
     suspend fun removeEpisodeFromPlaylist(playlistId: String, episodeId: String) {
         playlistDao.removeItem(playlistId, episodeId)
         val remaining = playlistDao.getItemsOnce(playlistId)
-        playlistDao.clearItems(playlistId)
-        playlistDao.upsertItems(remaining.mapIndexed { idx, item -> item.copy(position = idx) })
-        playlistDao.touchPlaylist(playlistId, System.currentTimeMillis())
+        playlistDao.replacePlaylistItems(
+            playlistId = playlistId,
+            items = remaining.mapIndexed { idx, item -> item.copy(position = idx) },
+            updatedAtMs = System.currentTimeMillis()
+        )
     }
 
     suspend fun movePlaylistItem(playlistId: String, fromIndex: Int, toIndex: Int) {
@@ -728,9 +750,11 @@ class PodcastRepository(
         val newIds = PlaylistOperations.reorder(oldIds, fromIndex, toIndex)
         if (newIds == oldIds) return
         val byId = items.associateBy { it.episodeId }
-        playlistDao.clearItems(playlistId)
-        playlistDao.upsertItems(newIds.mapIndexedNotNull { idx, id -> byId[id]?.copy(position = idx) })
-        playlistDao.touchPlaylist(playlistId, System.currentTimeMillis())
+        playlistDao.replacePlaylistItems(
+            playlistId = playlistId,
+            items = newIds.mapIndexedNotNull { idx, id -> byId[id]?.copy(position = idx) },
+            updatedAtMs = System.currentTimeMillis()
+        )
     }
 
     suspend fun queuePlaylist(playlistId: String, replace: Boolean = false): List<Episode> {
@@ -974,11 +998,14 @@ private fun PodcastEntity.toDomain() = Podcast(
     lastUpdatedMs, latestEpisodeDateMs
 )
 
-private fun Podcast.toEntity() = PodcastEntity(
+private fun Podcast.toEntity(
+    httpEtag: String = "",
+    httpLastModified: String = ""
+) = PodcastEntity(
     id, title, author, description, feedUrl, artworkUrl, websiteUrl, genre,
     sourceId, externalId, isSubscribed, playbackSpeedOverride, autoDownload,
     skipIntroSeconds, skipOutroSeconds, fundingUrl, authUsername, authPassword,
-    lastUpdatedMs, latestEpisodeDateMs
+    lastUpdatedMs, latestEpisodeDateMs, httpEtag, httpLastModified
 )
 
 private fun Episode.toEntity() = EpisodeEntity(
@@ -989,6 +1016,34 @@ private fun Episode.toEntity() = EpisodeEntity(
 )
 
 private fun EpisodeWithPodcastRow.toDomain() = Episode(
+    id = id,
+    podcastId = podcastId,
+    podcastTitle = podcastTitle,
+    podcastArtworkUrl = podcastArtworkUrl,
+    guid = guid,
+    title = title,
+    description = description,
+    audioUrl = audioUrl,
+    mimeType = mimeType,
+    publishedAtMs = publishedAtMs,
+    durationMs = durationMs,
+    positionMs = positionMs,
+    isPlayed = isPlayed,
+    isSaved = isSaved,
+    downloadStatus = runCatching { DownloadStatus.valueOf(downloadStatus) }.getOrDefault(DownloadStatus.NONE),
+    localPath = localPath,
+    fileSizeBytes = fileSizeBytes,
+    downloadProgress = downloadProgress,
+    chaptersUrl = chaptersUrl,
+    transcriptUrl = transcriptUrl,
+    transcriptType = transcriptType,
+    episodeNumber = episodeNumber,
+    seasonNumber = seasonNumber,
+    episodeArtworkUrl = episodeArtworkUrl,
+    linkUrl = linkUrl
+)
+
+private fun PlaylistEpisodeJoinRow.toDomain() = Episode(
     id = id,
     podcastId = podcastId,
     podcastTitle = podcastTitle,

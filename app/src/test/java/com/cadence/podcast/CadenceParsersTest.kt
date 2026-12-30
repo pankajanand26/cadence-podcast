@@ -271,4 +271,60 @@ class CadenceParsersTest {
         assertTrue(TimeUtils.parseDateMs("2026-12-20T12:00:00Z") > 0L)
         assertEquals(TimeUtils.stableId("same-input"), TimeUtils.stableId("same-input"))
     }
+
+    @Test
+    fun streamingReaderHandlesBomAndSortsBeforeMaxEpisodesCap() {
+        val rssOldestFirst = "\uFEFF  \n" + """
+            <rss version="2.0">
+              <channel>
+                <title>Chronological Feed</title>
+                <item>
+                  <title>Ep 1 Oldest</title>
+                  <guid>g1</guid>
+                  <pubDate>Mon, 01 Dec 2026 08:00:00 +0000</pubDate>
+                  <enclosure url="https://example.com/1.mp3" type="audio/mpeg" />
+                </item>
+                <item>
+                  <title>Ep 2 Middle</title>
+                  <guid>g2</guid>
+                  <pubDate>Mon, 15 Dec 2026 08:00:00 +0000</pubDate>
+                  <enclosure url="https://example.com/2.mp3" type="audio/mpeg" />
+                </item>
+                <item>
+                  <title>Ep 3 Newest</title>
+                  <guid>g3</guid>
+                  <pubDate>Mon, 28 Dec 2026 08:00:00 +0000</pubDate>
+                  <enclosure url="https://example.com/3.mp3" type="audio/mpeg" />
+                </item>
+              </channel>
+            </rss>
+        """.trimIndent()
+
+        val parsed = RssFeedParser.parse(
+            reader = java.io.StringReader(rssOldestFirst),
+            feedUrl = "https://example.com/oldest-first.xml",
+            sourceId = "rss",
+            maxEpisodes = 2
+        )
+        assertEquals("Chronological Feed", parsed.podcast.title)
+        assertEquals(2, parsed.episodes.size)
+        assertEquals("Ep 3 Newest", parsed.episodes[0].title)
+        assertEquals("Ep 2 Middle", parsed.episodes[1].title)
+    }
+
+    @Test
+    fun boundedFlowCacheEvictsLeastRecentlyUsedEntries() {
+        val cache = com.cadence.podcast.ui.viewmodel.BoundedFlowCache<String, Int>(maxSize = 2)
+        var created = 0
+        assertEquals(1, cache.getOrPut("a") { ++created })
+        assertEquals(2, cache.getOrPut("b") { ++created })
+        // Touch "a" so "b" becomes least-recently-used
+        assertEquals(1, cache.getOrPut("a") { ++created })
+        assertEquals(3, cache.getOrPut("c") { ++created })
+        assertEquals(2, cache.size())
+        // "a" is still cached, "b" was evicted
+        assertEquals(1, cache.getOrPut("a") { ++created })
+        assertEquals(4, cache.getOrPut("b") { ++created })
+    }
 }
+

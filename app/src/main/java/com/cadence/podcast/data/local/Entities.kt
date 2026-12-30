@@ -29,7 +29,9 @@ data class PodcastEntity(
     val authUsername: String,
     val authPassword: String,
     val lastUpdatedMs: Long,
-    val latestEpisodeDateMs: Long
+    val latestEpisodeDateMs: Long,
+    val httpEtag: String = "",
+    val httpLastModified: String = ""
 )
 
 @Entity(
@@ -124,6 +126,35 @@ data class SourceConfigEntity(
 )
 
 data class EpisodeWithPodcastRow(
+    val id: String,
+    val podcastId: String,
+    val podcastTitle: String,
+    val podcastArtworkUrl: String,
+    val guid: String,
+    val title: String,
+    val description: String,
+    val audioUrl: String,
+    val mimeType: String,
+    val publishedAtMs: Long,
+    val durationMs: Long,
+    val positionMs: Long,
+    val isPlayed: Boolean,
+    val isSaved: Boolean,
+    val downloadStatus: String,
+    val localPath: String?,
+    val fileSizeBytes: Long,
+    val downloadProgress: Float,
+    val chaptersUrl: String?,
+    val transcriptUrl: String?,
+    val transcriptType: String?,
+    val episodeNumber: Int?,
+    val seasonNumber: Int?,
+    val episodeArtworkUrl: String?,
+    val linkUrl: String?
+)
+
+data class PlaylistEpisodeJoinRow(
+    val playlistId: String,
     val id: String,
     val podcastId: String,
     val podcastTitle: String,

@@ -4,6 +4,8 @@ import com.cadence.podcast.data.model.Episode
 import com.cadence.podcast.data.model.Podcast
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
+import java.io.BufferedReader
+import java.io.Reader
 import java.io.StringReader
 
 data class ParsedFeed(
@@ -28,11 +30,28 @@ object RssFeedParser {
         maxEpisodes: Int = 200
     ): ParsedFeed {
         val trimmed = xmlContent.trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+        return parse(
+            reader = StringReader(trimmed),
+            feedUrl = feedUrl,
+            sourceId = sourceId,
+            existingPodcastId = existingPodcastId,
+            maxEpisodes = maxEpisodes
+        )
+    }
+
+    fun parse(
+        reader: Reader,
+        feedUrl: String,
+        sourceId: String,
+        existingPodcastId: String? = null,
+        maxEpisodes: Int = 200
+    ): ParsedFeed {
+        val buffered = skipLeadingBomAndWhitespace(reader)
         val factory = XmlPullParserFactory.newInstance().apply {
             isNamespaceAware = false
         }
         val parser = factory.newPullParser()
-        parser.setInput(StringReader(trimmed))
+        parser.setInput(buffered)
 
         val podcastId = existingPodcastId ?: TimeUtils.stableId(feedUrl.lowercase().trim())
 
@@ -51,6 +70,7 @@ object RssFeedParser {
         var channelFunding = ""
 
         val episodes = mutableListOf<Episode>()
+        val safetyCap = if (maxEpisodes > 0) maxOf(maxEpisodes * 10, 2000) else Int.MAX_VALUE
 
         // Per-item buffers
         var itemTitle = ""
@@ -90,7 +110,7 @@ object RssFeedParser {
         }
 
         fun commitItem() {
-            if (episodes.size >= maxEpisodes) return
+            if (episodes.size >= safetyCap) return
             val resolvedAudio = itemAudioUrl.ifBlank {
                 // YouTube Atom feeds link directly to watch URLs; preserve so player/external can handle
                 if (itemLink.contains("youtube.com/watch") || itemLink.contains("youtu.be/")) itemLink else ""
@@ -307,6 +327,7 @@ object RssFeedParser {
         }
 
         val sortedEpisodes = episodes.sortedByDescending { it.publishedAtMs }
+            .let { if (maxEpisodes > 0) it.take(maxEpisodes) else it }
         val latestDate = sortedEpisodes.firstOrNull()?.publishedAtMs ?: 0L
 
         val podcast = Podcast(
@@ -328,6 +349,20 @@ object RssFeedParser {
             it.copy(podcastTitle = podcast.title, podcastArtworkUrl = podcast.artworkUrl)
         }
         return ParsedFeed(podcast, finalEpisodes)
+    }
+
+    private fun skipLeadingBomAndWhitespace(reader: Reader): BufferedReader {
+        val buffered = if (reader is BufferedReader) reader else BufferedReader(reader)
+        while (true) {
+            buffered.mark(1)
+            val ch = buffered.read()
+            if (ch == -1) break
+            if (ch != '\uFEFF'.code && ch != ' '.code && ch != '\n'.code && ch != '\r'.code && ch != '\t'.code) {
+                buffered.reset()
+                break
+            }
+        }
+        return buffered
     }
 
     private fun readSafeText(parser: XmlPullParser): String {

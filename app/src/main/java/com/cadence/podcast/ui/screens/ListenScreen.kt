@@ -382,11 +382,13 @@ fun ListenScreen(
                 )
             }
         } else {
-            val queueIds = queue.map { it.id }.toSet()
+            val queueIndexById = remember(queue) {
+                queue.mapIndexed { index, episode -> episode.id to index }.toMap()
+            }
             itemsIndexed(orderedFeed, key = { _, ep -> ep.id }) { idx, ep ->
                 val isCurrent = playbackState.currentEpisode?.id == ep.id
-                val queueIndex = if (ep.id in queueIds) queue.indexOfFirst { it.id == ep.id } else -1
-                val isQueued = ep.id in queueIds
+                val queueIndex = queueIndexById[ep.id] ?: -1
+                val isQueued = queueIndex >= 0
                 TimelineEpisodeRow(
                     index = idx,
                     episode = ep,
