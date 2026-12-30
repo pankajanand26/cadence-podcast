@@ -432,14 +432,14 @@ class YouTubeAudioResolver(private val client: OkHttpClient) {
             val trimmed = rawText?.trim().orEmpty()
             if (trimmed.isBlank()) return ""
             val matched = FIRST_URL_REGEX.find(trimmed)?.value ?: trimmed
-            return matched.trimEnd('.', ',', ';', ')', ']', '>', '"', '\'')
+            return matched.trimEnd('.', ',', ';', '!', ')', ']', '>', '"', '\'')
         }
 
         fun extractHttpUrlOnly(rawText: String?): String? {
             val trimmed = rawText?.trim().orEmpty()
             if (trimmed.isBlank()) return null
             val matched = ANY_LINK_REGEX.find(trimmed)?.value ?: return null
-            return matched.trimEnd('.', ',', ';', ')', ']', '>', '"', '\'').takeIf { it.isNotBlank() }
+            return matched.trimEnd('.', ',', ';', '!', ')', ']', '>', '"', '\'').takeIf { it.isNotBlank() }
         }
 
         fun ipv4FirstDns(delegate: Dns = Dns.SYSTEM): Dns = object : Dns {
