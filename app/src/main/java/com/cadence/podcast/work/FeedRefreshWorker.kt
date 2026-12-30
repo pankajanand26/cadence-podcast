@@ -9,6 +9,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.cadence.podcast.CadenceApplication
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
 class FeedRefreshWorker(
@@ -21,6 +22,8 @@ class FeedRefreshWorker(
             val app = applicationContext as CadenceApplication
             app.container.repository.refreshAllSubscriptions(triggerAutoDownload = true)
             Result.success()
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             Result.retry()
         }

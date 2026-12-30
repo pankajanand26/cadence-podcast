@@ -32,6 +32,8 @@ class PlaybackController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controller: MediaController? = null
+    private var playJob: Job? = null
+    private var metadataJob: Job? = null
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
     private val historyStack = ArrayDeque<String>()
@@ -56,9 +58,8 @@ class PlaybackController(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val buffering = playbackState == Player.STATE_BUFFERING
                 _state.update { it.copy(isBuffering = buffering) }
-                if (playbackState == Player.STATE_ENDED && _state.value.sleepTimerOption == SleepTimerOption.END_OF_EPISODE) {
-                    mc.pause()
-                    clearSleepTimer()
+                if (playbackState == Player.STATE_READY) {
+                    _state.value.currentEpisode?.id?.let { retriedYouTubeIds.remove(it) }
                 }
             }
 
@@ -93,6 +94,10 @@ class PlaybackController(
                 repeatMode = settings.repeatMode
             )
         }
+        sendCustomToggle(
+            PlaybackService.CMD_SET_STOP_AT_END_OF_EPISODE,
+            _state.value.sleepTimerOption == SleepTimerOption.END_OF_EPISODE
+        )
         if (lastId != null && _state.value.currentEpisode == null) {
             repository.getEpisode(lastId)?.let { ep ->
                 _state.update { it.copy(currentEpisode = ep, positionMs = ep.positionMs, durationMs = ep.durationMs) }
@@ -116,34 +121,35 @@ class PlaybackController(
                 while (historyStack.size > 40) historyStack.removeFirst()
             }
         }
-        scope.launch {
+        playJob?.cancel()
+        metadataJob?.cancel()
+        playJob = scope.launch {
             connect()
             val mc = controller ?: return@launch
             val isYouTube = com.cadence.podcast.data.sources.YouTubeAudioResolver.isYouTubeWatchUrl(episode.audioUrl)
-            if (isYouTube) {
-                _state.update {
-                    it.copy(
-                        currentEpisode = episode,
-                        isPlaying = false,
-                        isBuffering = true,
-                        positionMs = episode.positionMs,
-                        durationMs = episode.durationMs,
-                        chapters = emptyList(),
-                        transcriptCues = emptyList(),
-                        errorMessage = null
-                    )
-                }
+            _state.update {
+                it.copy(
+                    currentEpisode = episode,
+                    isPlaying = false,
+                    isBuffering = true,
+                    positionMs = episode.positionMs,
+                    durationMs = episode.durationMs,
+                    chapters = emptyList(),
+                    transcriptCues = emptyList(),
+                    errorMessage = null
+                )
             }
 
             val resolvedUri = repository.resolvePlayableAudioUri(
                 episode,
                 forceRefresh = forceRefreshYouTube
             ).getOrElse { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
                 _state.update {
                     it.copy(
                         isPlaying = false,
                         isBuffering = false,
-                        errorMessage = err.message ?: "Unable to extract YouTube audio stream"
+                        errorMessage = err.message ?: if (isYouTube) "Unable to extract YouTube audio stream" else "Unable to play episode"
                     )
                 }
                 return@launch
@@ -163,6 +169,10 @@ class PlaybackController(
             mc.playbackParameters = PlaybackParameters(speed)
             sendCustomToggle(PlaybackService.CMD_SET_TRIM_SILENCE, settings.trimSilence)
             sendCustomToggle(PlaybackService.CMD_SET_VOICE_BOOST, settings.voiceBoost)
+            sendCustomToggle(
+                PlaybackService.CMD_SET_STOP_AT_END_OF_EPISODE,
+                _state.value.sleepTimerOption == SleepTimerOption.END_OF_EPISODE
+            )
             mc.prepare()
             if (startPos > 0L) mc.seekTo(startPos)
             mc.play()
@@ -220,13 +230,16 @@ class PlaybackController(
     }
 
     private fun loadMetadataExtras(episode: Episode) {
-        scope.launch {
-            val chapters = repository.loadChapters(episode)
-            _state.update { s -> if (s.currentEpisode?.id == episode.id) s.copy(chapters = chapters) else s }
-        }
-        scope.launch {
-            val cues = repository.loadTranscript(episode)
-            _state.update { s -> if (s.currentEpisode?.id == episode.id) s.copy(transcriptCues = cues) else s }
+        metadataJob?.cancel()
+        metadataJob = scope.launch {
+            launch {
+                val chapters = repository.loadChapters(episode)
+                _state.update { s -> if (s.currentEpisode?.id == episode.id) s.copy(chapters = chapters) else s }
+            }
+            launch {
+                val cues = repository.loadTranscript(episode)
+                _state.update { s -> if (s.currentEpisode?.id == episode.id) s.copy(transcriptCues = cues) else s }
+            }
         }
     }
 
@@ -357,9 +370,11 @@ class PlaybackController(
             return
         }
         if (option == SleepTimerOption.END_OF_EPISODE) {
+            sendCustomToggle(PlaybackService.CMD_SET_STOP_AT_END_OF_EPISODE, true)
             _state.update { it.copy(sleepTimerOption = option, sleepTimerRemainingMs = null) }
             return
         }
+        sendCustomToggle(PlaybackService.CMD_SET_STOP_AT_END_OF_EPISODE, false)
         val duration = option.durationMs ?: return
         _state.update { it.copy(sleepTimerOption = option, sleepTimerRemainingMs = duration) }
         sleepTimerJob = scope.launch {
@@ -371,6 +386,18 @@ class PlaybackController(
             }
             controller?.pause()
             clearSleepTimer()
+        }
+    }
+
+    fun onEndOfEpisodeSleepTimerTriggered() {
+        sleepTimerJob?.cancel()
+        _state.update {
+            it.copy(
+                isPlaying = false,
+                isBuffering = false,
+                sleepTimerOption = SleepTimerOption.OFF,
+                sleepTimerRemainingMs = null
+            )
         }
     }
 
@@ -415,6 +442,7 @@ class PlaybackController(
 
     private fun clearSleepTimer() {
         sleepTimerJob?.cancel()
+        sendCustomToggle(PlaybackService.CMD_SET_STOP_AT_END_OF_EPISODE, false)
         _state.update { it.copy(sleepTimerOption = SleepTimerOption.OFF, sleepTimerRemainingMs = null) }
     }
 

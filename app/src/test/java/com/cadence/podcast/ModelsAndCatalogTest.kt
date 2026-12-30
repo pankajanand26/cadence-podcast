@@ -123,4 +123,19 @@ class ModelsAndCatalogTest {
         assertEquals(spec1, spec2)
         assertTrue(spec1.patternIndex in 0..5)
     }
+
+    @Test
+    fun autoDownloadPolicyRespectsShowOptOutAndWifiOnly() {
+        val evaluator = com.cadence.podcast.data.domain.AutoDownloadPolicyEvaluator
+        val wifiOnly = com.cadence.podcast.data.model.AutoDownloadPolicy.WIFI_ONLY
+        val always = com.cadence.podcast.data.model.AutoDownloadPolicy.ALWAYS
+        val off = com.cadence.podcast.data.model.AutoDownloadPolicy.OFF
+
+        assertFalse(evaluator.shouldAutoDownload(triggerAutoDownload = false, showAutoDownloadEnabled = true, policy = always, isUnmeteredNetwork = true))
+        assertFalse(evaluator.shouldAutoDownload(triggerAutoDownload = true, showAutoDownloadEnabled = false, policy = always, isUnmeteredNetwork = true))
+        assertFalse(evaluator.shouldAutoDownload(triggerAutoDownload = true, showAutoDownloadEnabled = true, policy = off, isUnmeteredNetwork = true))
+        assertFalse(evaluator.shouldAutoDownload(triggerAutoDownload = true, showAutoDownloadEnabled = true, policy = wifiOnly, isUnmeteredNetwork = false))
+        assertTrue(evaluator.shouldAutoDownload(triggerAutoDownload = true, showAutoDownloadEnabled = true, policy = wifiOnly, isUnmeteredNetwork = true))
+        assertTrue(evaluator.shouldAutoDownload(triggerAutoDownload = true, showAutoDownloadEnabled = true, policy = always, isUnmeteredNetwork = false))
+    }
 }

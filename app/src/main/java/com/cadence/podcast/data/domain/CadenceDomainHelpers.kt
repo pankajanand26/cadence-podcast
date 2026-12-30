@@ -1,5 +1,6 @@
 package com.cadence.podcast.data.domain
 
+import com.cadence.podcast.data.model.AutoDownloadPolicy
 import com.cadence.podcast.data.model.DailyListeningStat
 import com.cadence.podcast.data.model.DiscoveredPodcast
 import com.cadence.podcast.data.model.ListeningStats
@@ -577,3 +578,20 @@ object ListeningStatsCalculator {
     @Suppress("unused")
     fun dayMs(): Long = DAY_MS
 }
+
+object AutoDownloadPolicyEvaluator {
+    fun shouldAutoDownload(
+        triggerAutoDownload: Boolean,
+        showAutoDownloadEnabled: Boolean,
+        policy: AutoDownloadPolicy,
+        isUnmeteredNetwork: Boolean
+    ): Boolean {
+        if (!triggerAutoDownload || !showAutoDownloadEnabled) return false
+        return when (policy) {
+            AutoDownloadPolicy.OFF -> false
+            AutoDownloadPolicy.WIFI_ONLY -> isUnmeteredNetwork
+            AutoDownloadPolicy.ALWAYS -> true
+        }
+    }
+}
+

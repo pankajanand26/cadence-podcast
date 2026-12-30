@@ -216,4 +216,80 @@ class JsonSourcesParsingTest {
             assertTrue(TaddySource.parseSearchJson(bad).isEmpty())
         }
     }
+
+    @Test
+    fun gPodderPullUrlAndDeltaComputationHandleSinceAndRemovals() {
+        assertEquals(
+            "https://gpodder.net/api/2/subscriptions/alice/cadence-android.json",
+            com.cadence.podcast.data.sources.GPodderSyncClient.buildPullUrl("https://gpodder.net/", "alice", sinceTimestampSeconds = 0L)
+        )
+        assertEquals(
+            "https://gpodder.net/api/2/subscriptions/alice/cadence-android.json?since=1700000000",
+            com.cadence.podcast.data.sources.GPodderSyncClient.buildPullUrl("https://gpodder.net", "alice", sinceTimestampSeconds = 1_700_000_000L)
+        )
+        assertEquals(
+            "https://cloud.example/index.php/apps/gpoddersync/subscriptions?since=1234",
+            com.cadence.podcast.data.sources.GPodderSyncClient.buildPullUrl("https://cloud.example/index.php/apps/gpoddersync", "alice", sinceTimestampSeconds = 1234L)
+        )
+
+        val pulled = com.cadence.podcast.data.sources.GPodderSyncClient.parsePullResponse(
+            """{"add":["https://a.example/rss"],"remove":["https://old.example/rss"],"timestamp":1700001234}"""
+        )
+        assertEquals(listOf("https://a.example/rss"), pulled.addUrls)
+        assertEquals(listOf("https://old.example/rss"), pulled.removeUrls)
+        assertEquals(1_700_001_234L, pulled.serverTimestampSeconds)
+
+        val delta = com.cadence.podcast.data.sources.GPodderSyncClient.computeUploadDelta(
+            localFeedUrls = listOf("https://keep.example/rss", "https://new-local.example/rss", "https://a.example/rss"),
+            previousSyncedFeedUrls = setOf("https://keep.example/rss", "https://unsub-local.example/rss", "https://old.example/rss"),
+            pulledAdded = pulled.addUrls,
+            pulledRemoved = pulled.removeUrls
+        )
+        assertEquals(listOf("https://new-local.example/rss"), delta.toAdd)
+        assertEquals(listOf("https://unsub-local.example/rss"), delta.toRemove)
+    }
+
+    @Test
+    fun gPodderSyncFailsExplicitlyOnHttpErrors() = kotlinx.coroutines.test.runTest {
+        val cfg = com.cadence.podcast.data.model.SourceConfig(
+            type = SourceType.GPODDER_SYNC,
+            enabled = true,
+            apiSecret = "pass",
+            userId = "alice",
+            serverUrl = "https://gpodder.net"
+        )
+        val failPullClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(401)
+                    .message("Unauthorized")
+                    .body(okhttp3.ResponseBody.create(null, ""))
+                    .build()
+            }
+            .build()
+        val pullRes = com.cadence.podcast.data.sources.GPodderSyncClient(failPullClient)
+            .syncSubscriptions(cfg, listOf("https://a.example/rss"))
+        assertTrue(pullRes.isFailure)
+        assertTrue(pullRes.exceptionOrNull()?.message?.contains("401") == true)
+
+        val failPushClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val isPost = req.method == "POST"
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(if (isPost) 500 else 200)
+                    .message(if (isPost) "Server Error" else "OK")
+                    .body(okhttp3.ResponseBody.create(null, if (isPost) "" else """{"add":[],"remove":[],"timestamp":100}"""))
+                    .build()
+            }
+            .build()
+        val pushRes = com.cadence.podcast.data.sources.GPodderSyncClient(failPushClient)
+            .syncSubscriptions(cfg, listOf("https://a.example/rss"))
+        assertTrue(pushRes.isFailure)
+        assertTrue(pushRes.exceptionOrNull()?.message?.contains("500") == true)
+    }
 }

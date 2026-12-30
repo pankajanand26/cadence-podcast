@@ -4,6 +4,7 @@ import com.cadence.podcast.data.model.DiscoveredPodcast
 import com.cadence.podcast.data.model.SourceConfig
 import com.cadence.podcast.data.model.SourceType
 import com.cadence.podcast.data.parser.TimeUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -77,6 +78,8 @@ class ApplePodcastsSource(private val client: OkHttpClient) : PodcastSourceAdapt
             client.newCall(req).execute().use { res ->
                 if (res.isSuccessful) res.body?.string() else null
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }

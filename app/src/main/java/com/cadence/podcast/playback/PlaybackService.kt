@@ -26,11 +26,15 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Background Media3 MediaSessionService powering:
@@ -50,6 +54,9 @@ class PlaybackService : MediaSessionService() {
     private var persistJob: Job? = null
     private var activeListenStartElapsedMs: Long? = null
     private var activeListenEpisodeId: String? = null
+
+    @Volatile
+    private var stopAtEndOfEpisode: Boolean = false
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -89,12 +96,22 @@ class PlaybackService : MediaSessionService() {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
                     val finishedId = exoPlayer.currentMediaItem?.mediaId ?: return
+                    val shouldStopForSleepTimer = stopAtEndOfEpisode
+                    if (shouldStopForSleepTimer) {
+                        stopAtEndOfEpisode = false
+                    }
                     flushListeningDelta(completed = true, overrideEpisodeId = finishedId)
                     serviceScope.launch {
                         val settings = app.container.settingsStore.settingsFlow.first()
-                        val shouldMarkPlayed = settings.repeatMode != com.cadence.podcast.data.model.RepeatMode.REPEAT_ONE
+                        val shouldMarkPlayed = shouldStopForSleepTimer ||
+                            settings.repeatMode != com.cadence.podcast.data.model.RepeatMode.REPEAT_ONE
                         if (shouldMarkPlayed) {
                             app.container.repository.markPlayed(finishedId, true)
+                        }
+                        if (shouldStopForSleepTimer) {
+                            exoPlayer.pause()
+                            app.container.playbackController.onEndOfEpisodeSleepTimerTriggered()
+                            return@launch
                         }
                         if (settings.repeatMode == com.cadence.podcast.data.model.RepeatMode.REPEAT_ONE) {
                             exoPlayer.seekTo(0L)
@@ -162,6 +179,9 @@ class PlaybackService : MediaSessionService() {
                             val enabled = args.getBoolean(ARG_ENABLED, false)
                             applyVoiceBoost(enabled, exoPlayer.audioSessionId)
                         }
+                        CMD_SET_STOP_AT_END_OF_EPISODE -> {
+                            stopAtEndOfEpisode = args.getBoolean(ARG_ENABLED, false)
+                        }
                     }
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
@@ -205,13 +225,25 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private fun flushListeningDelta(
+    private data class ListeningDeltaSnapshot(
+        val episodeId: String,
+        val durationMs: Long,
+        val completed: Boolean
+    )
+
+    private data class PositionSnapshot(
+        val episodeId: String,
+        val positionMs: Long,
+        val durationMs: Long
+    )
+
+    private fun consumeListeningDeltaSnapshot(
         completed: Boolean,
         overrideEpisodeId: String? = null,
         keepActiveSession: Boolean = false
-    ) {
+    ): ListeningDeltaSnapshot? {
         val nowElapsed = android.os.SystemClock.elapsedRealtime()
-        val epId = overrideEpisodeId ?: activeListenEpisodeId ?: player?.currentMediaItem?.mediaId ?: return
+        val epId = overrideEpisodeId ?: activeListenEpisodeId ?: player?.currentMediaItem?.mediaId ?: return null
         val start = activeListenStartElapsedMs
         val rawDelta = if (start != null && nowElapsed >= start) nowElapsed - start else 0L
         val safeDelta = rawDelta.coerceIn(0L, 6 * 60 * 60_000L)
@@ -224,27 +256,47 @@ class PlaybackService : MediaSessionService() {
             activeListenEpisodeId = null
         }
 
-        if (safeDelta >= 1_000L || completed) {
-            val app = application as CadenceApplication
-            serviceScope.launch(Dispatchers.IO) {
+        return if (safeDelta >= 1_000L || completed) {
+            ListeningDeltaSnapshot(epId, safeDelta, completed)
+        } else {
+            null
+        }
+    }
+
+    private fun snapshotCurrentPosition(): PositionSnapshot? {
+        val exo = player ?: return null
+        val epId = exo.currentMediaItem?.mediaId ?: return null
+        val pos = exo.currentPosition.coerceAtLeast(0L)
+        val dur = exo.duration.takeIf { it > 0L } ?: 0L
+        return PositionSnapshot(epId, pos, dur)
+    }
+
+    private fun flushListeningDelta(
+        completed: Boolean,
+        overrideEpisodeId: String? = null,
+        keepActiveSession: Boolean = false
+    ) {
+        val snapshot = consumeListeningDeltaSnapshot(completed, overrideEpisodeId, keepActiveSession) ?: return
+        val app = application as CadenceApplication
+        serviceScope.launch(Dispatchers.IO) {
+            withContext(NonCancellable) {
                 app.container.repository.recordListeningEvent(
-                    episodeId = epId,
-                    durationListenedMs = safeDelta,
-                    completed = completed
+                    episodeId = snapshot.episodeId,
+                    durationListenedMs = snapshot.durationMs,
+                    completed = snapshot.completed
                 )
             }
         }
     }
 
     private fun saveCurrentPositionOnce() {
-        val exo = player ?: return
-        val epId = exo.currentMediaItem?.mediaId ?: return
-        val pos = exo.currentPosition.coerceAtLeast(0L)
-        val dur = exo.duration.takeIf { it > 0L } ?: 0L
+        val snapshot = snapshotCurrentPosition() ?: return
         val app = application as CadenceApplication
         serviceScope.launch(Dispatchers.IO) {
-            app.container.repository.updateEpisodePosition(epId, pos, dur)
-            app.container.settingsStore.setLastEpisodeId(epId)
+            withContext(NonCancellable) {
+                app.container.repository.updateEpisodePosition(snapshot.episodeId, snapshot.positionMs, snapshot.durationMs)
+                app.container.settingsStore.setLastEpisodeId(snapshot.episodeId)
+            }
         }
     }
 
@@ -258,10 +310,32 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        flushListeningDelta(completed = false)
-        saveCurrentPositionOnce()
+        val finalDelta = consumeListeningDeltaSnapshot(completed = false)
+        val finalPosition = snapshotCurrentPosition()
         persistJob?.cancel()
         serviceScope.cancel()
+        if (finalDelta != null || finalPosition != null) {
+            val app = application as CadenceApplication
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(1_500L) {
+                    if (finalDelta != null) {
+                        app.container.repository.recordListeningEvent(
+                            episodeId = finalDelta.episodeId,
+                            durationListenedMs = finalDelta.durationMs,
+                            completed = finalDelta.completed
+                        )
+                    }
+                    if (finalPosition != null) {
+                        app.container.repository.updateEpisodePosition(
+                            finalPosition.episodeId,
+                            finalPosition.positionMs,
+                            finalPosition.durationMs
+                        )
+                        app.container.settingsStore.setLastEpisodeId(finalPosition.episodeId)
+                    }
+                }
+            }
+        }
         runCatching { loudnessEnhancer?.release() }
         loudnessEnhancer = null
         mediaSession?.run {
@@ -276,6 +350,7 @@ class PlaybackService : MediaSessionService() {
     companion object {
         const val CMD_SET_TRIM_SILENCE = "com.cadence.podcast.SET_TRIM_SILENCE"
         const val CMD_SET_VOICE_BOOST = "com.cadence.podcast.SET_VOICE_BOOST"
+        const val CMD_SET_STOP_AT_END_OF_EPISODE = "com.cadence.podcast.SET_STOP_AT_END_OF_EPISODE"
         const val ARG_ENABLED = "enabled"
 
         @Volatile

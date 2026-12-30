@@ -3,6 +3,7 @@ package com.cadence.podcast.data.sources
 import com.cadence.podcast.data.model.DiscoveredPodcast
 import com.cadence.podcast.data.model.SourceConfig
 import com.cadence.podcast.data.model.SourceType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -57,6 +58,8 @@ class PodcastIndexSource(private val client: OkHttpClient) : PodcastSourceAdapte
                 if (res.isSuccessful) res.body?.string() else null
             } ?: return emptyList()
             parseFeedsJson(body)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             emptyList()
         }

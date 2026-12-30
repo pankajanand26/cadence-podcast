@@ -3,6 +3,7 @@ package com.cadence.podcast.data.sources
 import com.cadence.podcast.data.model.DiscoveredPodcast
 import com.cadence.podcast.data.model.SourceConfig
 import com.cadence.podcast.data.model.SourceType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -56,6 +57,8 @@ class TaddySource(private val client: OkHttpClient) : PodcastSourceAdapter {
                 if (res.isSuccessful) res.body?.string() else null
             } ?: return@withContext emptyList()
             parseSearchJson(body)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             emptyList()
         }

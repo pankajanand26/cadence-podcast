@@ -5,6 +5,7 @@ import com.cadence.podcast.data.local.EpisodeDao
 import com.cadence.podcast.data.model.DownloadStatus
 import com.cadence.podcast.data.model.Episode
 import com.cadence.podcast.data.sources.YouTubeAudioResolver
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -133,10 +134,13 @@ class EpisodeDownloadManager(
                     }
                     break
                 }
+            } catch (ce: CancellationException) {
+                tempFile?.delete()
+                throw ce
             } catch (e: Exception) {
                 android.util.Log.w("EpisodeDownloadManager", "Download failed for ${episode.id}: ${e.message}", e)
                 tempFile?.delete()
-                episodeDao.updateDownloadState(episode.id, DownloadStatus.FAILED.name, 0f, null, episode.fileSizeBytes)
+                episodeDao.updateDownloadState(episode.id, DownloadStatus.FAILED.name, 0f, null, 0L)
             } finally {
                 activeJobs.remove(episode.id)
             }
@@ -155,14 +159,14 @@ class EpisodeDownloadManager(
         activeJobs.remove(episodeId)?.cancel()
         val ep = episodeDao.getById(episodeId)
         ep?.localPath?.let { path -> runCatching { File(path).delete() } }
-        episodeDao.updateDownloadState(episodeId, DownloadStatus.NONE.name, 0f, null, ep?.fileSizeBytes ?: 0L)
+        episodeDao.updateDownloadState(episodeId, DownloadStatus.NONE.name, 0f, null, 0L)
     }
 
     suspend fun cleanupPlayedDownloads() {
         val played = episodeDao.getPlayedDownloads()
         for (ep in played) {
             ep.localPath?.let { runCatching { File(it).delete() } }
-            episodeDao.updateDownloadState(ep.id, DownloadStatus.NONE.name, 0f, null, ep.fileSizeBytes)
+            episodeDao.updateDownloadState(ep.id, DownloadStatus.NONE.name, 0f, null, 0L)
         }
     }
 
@@ -172,6 +176,7 @@ class EpisodeDownloadManager(
         val downloadedRoot = downloadRoot
         downloadedRoot.deleteRecursively()
         downloadedRoot.mkdirs()
+        episodeDao.clearAllDownloadStates()
     }
 
     private fun guessExtension(url: String, mimeType: String): String = when {

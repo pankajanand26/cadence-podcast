@@ -1,5 +1,6 @@
 package com.cadence.podcast.data.sources
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -87,6 +88,8 @@ class UrlAndShareResolver(
                         }
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             ResolvedFeed.Error(e.message ?: "Unable to fetch feed URL")
         }

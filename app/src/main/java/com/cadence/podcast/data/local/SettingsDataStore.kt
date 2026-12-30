@@ -7,7 +7,9 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.cadence.podcast.data.model.AppSettings
 import com.cadence.podcast.data.model.AutoDownloadPolicy
@@ -37,6 +39,8 @@ class SettingsDataStore(private val context: Context) {
         val REPEAT_MODE = stringPreferencesKey("repeat_mode")
         val ONBOARDING_SEEDED = booleanPreferencesKey("onboarding_seeded")
         val LAST_EPISODE_ID = stringPreferencesKey("last_episode_id")
+        val GPODDER_SYNCED_URLS = stringSetPreferencesKey("gpodder_synced_urls")
+        val GPODDER_SYNC_TIMESTAMP = longPreferencesKey("gpodder_sync_timestamp")
     }
 
     private fun readSettings(prefs: Preferences): AppSettings = AppSettings(
@@ -64,6 +68,14 @@ class SettingsDataStore(private val context: Context) {
 
     val lastEpisodeIdFlow: Flow<String?> = context.cadenceDataStore.data.map { it[Keys.LAST_EPISODE_ID] }
 
+    val gPodderSyncedUrlsFlow: Flow<Set<String>> = context.cadenceDataStore.data.map {
+        it[Keys.GPODDER_SYNCED_URLS] ?: emptySet()
+    }
+
+    val gPodderSyncTimestampFlow: Flow<Long> = context.cadenceDataStore.data.map {
+        it[Keys.GPODDER_SYNC_TIMESTAMP] ?: 0L
+    }
+
     val isSeededFlow: Flow<Boolean> = context.cadenceDataStore.data.map { it[Keys.ONBOARDING_SEEDED] ?: false }
 
     suspend fun markSeeded() {
@@ -72,6 +84,13 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setLastEpisodeId(episodeId: String) {
         context.cadenceDataStore.edit { it[Keys.LAST_EPISODE_ID] = episodeId }
+    }
+
+    suspend fun saveGPodderSyncState(syncedUrls: Set<String>, syncTimestampSeconds: Long) {
+        context.cadenceDataStore.edit {
+            it[Keys.GPODDER_SYNCED_URLS] = syncedUrls
+            it[Keys.GPODDER_SYNC_TIMESTAMP] = syncTimestampSeconds
+        }
     }
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {

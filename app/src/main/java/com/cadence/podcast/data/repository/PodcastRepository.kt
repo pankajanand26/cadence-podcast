@@ -1,8 +1,11 @@
 package com.cadence.podcast.data.repository
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.cadence.podcast.data.domain.AutoDownloadPolicyEvaluator
 import com.cadence.podcast.data.domain.PlaylistOperations
 import com.cadence.podcast.data.domain.QueueOperations
 import com.cadence.podcast.data.domain.SubscriptionMatcher
@@ -250,17 +253,17 @@ class PodcastRepository(
         val configs = sourceConfigsFlow.first().associateBy { it.type }
         val appleCfg = configs[SourceType.APPLE_PODCASTS]
         if (appleCfg?.enabled == true) {
-            val appleCharts = runCatching { appleSource.topCharts(appleCfg, regionCode, 25) }.getOrNull()
+            val appleCharts = safeSuspendOrNull { appleSource.topCharts(appleCfg, regionCode, 25) }
             if (!appleCharts.isNullOrEmpty()) return appleCharts
         }
         val piCfg = configs[SourceType.PODCAST_INDEX]
         if (piCfg?.enabled == true && piCfg.isConfigured) {
-            val piCharts = runCatching { podcastIndexSource.topCharts(piCfg, regionCode, 25) }.getOrNull()
+            val piCharts = safeSuspendOrNull { podcastIndexSource.topCharts(piCfg, regionCode, 25) }
             if (!piCharts.isNullOrEmpty()) return piCharts
         }
         val fyydCfg = configs[SourceType.FYYD]
         if (fyydCfg?.enabled == true) {
-            val fyydCharts = runCatching { fyydSource.topCharts(fyydCfg, regionCode, 25) }.getOrNull()
+            val fyydCharts = safeSuspendOrNull { fyydSource.topCharts(fyydCfg, regionCode, 25) }
             if (!fyydCharts.isNullOrEmpty()) return fyydCharts
         }
         // Fallback to curated verified RSS catalog if offline or directories unreachable
@@ -448,6 +451,8 @@ class PodcastRepository(
             podcastDao.insertIgnore(placeholder)
             val saved = podcastDao.getByFeedUrl(resolvedFeedUrl) ?: placeholder
             Result.success(saved.toDomain())
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -563,13 +568,21 @@ class PodcastRepository(
             !it.feedUrl.startsWith("local://") && !it.feedUrl.startsWith("youtube://")
         }
         val settings = settingsStore.settingsFlow.first()
+        val isUnmetered = isUnmeteredNetwork()
         var refreshed = 0
         subs.map { sub ->
             async {
                 val res = fetchAndStoreFeed(sub.feedUrl, sub.sourceId, subscribe = true)
                 if (res.isSuccess) {
                     refreshed++
-                    if (triggerAutoDownload && (sub.autoDownload || settings.autoDownloadPolicy != AutoDownloadPolicy.OFF)) {
+                    if (
+                        AutoDownloadPolicyEvaluator.shouldAutoDownload(
+                            triggerAutoDownload = triggerAutoDownload,
+                            showAutoDownloadEnabled = sub.autoDownload,
+                            policy = settings.autoDownloadPolicy,
+                            isUnmeteredNetwork = isUnmetered
+                        )
+                    ) {
                         val latest = episodeDao.getLatestForPodcast(sub.id, settings.keepLatestEpisodesPerShow)
                         latest.filter { !it.isPlayed && it.downloadStatus == DownloadStatus.NONE.name }
                             .forEach { entity ->
@@ -821,12 +834,12 @@ class PodcastRepository(
             if (ytChapters.isNotEmpty()) return@withContext ytChapters
         }
         if (!episode.chaptersUrl.isNullOrBlank()) {
-            val remote = runCatching {
+            val remote = safeSuspendOrNull {
                 val req = Request.Builder().url(episode.chaptersUrl).build()
                 okHttpClient.newCall(req).execute().use { res ->
                     if (res.isSuccessful) res.body?.string() else null
                 }
-            }.getOrNull()
+            }
             if (!remote.isNullOrBlank()) {
                 val parsed = ChapterAndTranscriptParser.parseJsonChapters(remote)
                 if (parsed.isNotEmpty()) return@withContext parsed
@@ -837,14 +850,14 @@ class PodcastRepository(
 
     suspend fun loadTranscript(episode: Episode): List<TranscriptCue> = withContext(Dispatchers.IO) {
         val url = episode.transcriptUrl ?: return@withContext emptyList()
-        runCatching {
+        safeSuspendOrNull {
             val req = Request.Builder().url(url).build()
             okHttpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) return@use emptyList()
                 val text = res.body?.string().orEmpty()
                 ChapterAndTranscriptParser.parseTranscript(text, episode.transcriptType ?: res.header("Content-Type"))
             }
-        }.getOrDefault(emptyList())
+        } ?: emptyList()
     }
 
     suspend fun importOpml(xmlContent: String): Int {
@@ -950,6 +963,8 @@ class PodcastRepository(
             val ep = episodeDao.getByIdWithPodcast(epId)?.toDomain()
                 ?: return@withContext Result.failure(IllegalStateException("Could not import local file"))
             Result.success(ep)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -962,15 +977,52 @@ class PodcastRepository(
         val localUrls = podcastDao.getSubscribedOnce()
             .filter { it.feedUrl.startsWith("http") }
             .map { it.feedUrl }
-        val result = gPodderClient.syncSubscriptions(cfg, localUrls)
+        val previousSyncedUrls = settingsStore.gPodderSyncedUrlsFlow.first()
+        val sinceTimestampSeconds = settingsStore.gPodderSyncTimestampFlow.first()
+        val result = gPodderClient.syncSubscriptions(
+            config = cfg,
+            localFeedUrls = localUrls,
+            previousSyncedFeedUrls = previousSyncedUrls,
+            sinceTimestampSeconds = sinceTimestampSeconds
+        )
         return result.map { sync ->
             for (url in sync.pulledFeedUrls) {
-                if (podcastDao.getByFeedUrl(url) == null) {
+                val existing = podcastDao.getByFeedUrl(url)
+                if (existing == null) {
                     fetchAndStoreFeed(url, SourceType.GPODDER_SYNC.id, subscribe = true)
+                } else if (!existing.isSubscribed) {
+                    podcastDao.setSubscribed(existing.id, true)
                 }
             }
+            for (removedUrl in sync.removedFeedUrls) {
+                podcastDao.getByFeedUrl(removedUrl)?.let { existing ->
+                    if (existing.isSubscribed) {
+                        podcastDao.setSubscribed(existing.id, false)
+                    }
+                }
+            }
+            settingsStore.saveGPodderSyncState(sync.syncedFeedUrls, sync.nextSyncTimestampSeconds)
             saveSourceConfig(cfg.copy(lastSyncMs = System.currentTimeMillis()))
             sync.message
+        }
+    }
+
+    private fun isUnmeteredNetwork(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    private suspend inline fun <T> safeSuspendOrNull(crossinline block: suspend () -> T?): T? {
+        return try {
+            block()
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
         }
     }
 

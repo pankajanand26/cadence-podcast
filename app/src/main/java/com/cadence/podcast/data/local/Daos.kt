@@ -160,6 +160,9 @@ interface EpisodeDao {
     @Query("UPDATE episodes SET downloadStatus = :status, downloadProgress = :progress, localPath = :localPath, fileSizeBytes = :sizeBytes WHERE id = :id")
     suspend fun updateDownloadState(id: String, status: String, progress: Float, localPath: String?, sizeBytes: Long)
 
+    @Query("UPDATE episodes SET downloadStatus = 'NONE', downloadProgress = 0.0, localPath = NULL, fileSizeBytes = 0 WHERE downloadStatus != 'NONE' OR localPath IS NOT NULL OR fileSizeBytes != 0")
+    suspend fun clearAllDownloadStates()
+
     @Query("SELECT SUM(fileSizeBytes) FROM episodes WHERE downloadStatus = 'DOWNLOADED'")
     fun observeDownloadedBytes(): Flow<Long?>
 
