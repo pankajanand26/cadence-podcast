@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -155,20 +156,25 @@ fun CadenceApp(
         }
     }
 
+    val navBackStack by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStack?.destination?.route ?: "now"
+    fun navigateDockTab(route: String) {
+        if (currentRoute == route) return
+        navController.navigate(route) {
+            popUpTo("now") { inclusive = false }
+            launchSingleTop = true
+        }
+    }
+
     LaunchedEffect(incomingSharedUrl, incomingSharedNonce) {
         if (!incomingSharedUrl.isNullOrBlank()) {
-            navController.navigate("find") {
-                launchSingleTop = true
-            }
+            navigateDockTab("find")
             viewModel.addPodcastByUrl(incomingSharedUrl) { podcastId ->
                 navController.navigate("podcast/$podcastId")
             }
             onConsumeSharedUrl()
         }
     }
-
-    val navBackStack by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStack?.destination?.route ?: "now"
     val isSystemDark = isSystemInDarkTheme()
     val isCurrentlyDark = when (settings.themeMode) {
         ThemeMode.DARK -> true
@@ -246,7 +252,7 @@ fun CadenceApp(
                             onDownloadEpisode = viewModel::toggleDownload,
                             onTogglePlayed = viewModel::togglePlayed,
                             onToggleSaved = viewModel::toggleSaved,
-                            onGoToSearch = { navController.navigate("find") },
+                            onGoToSearch = { navigateDockTab("find") },
                             bottomPadding = PaddingValues(
                                 top = innerPadding.calculateTopPadding(),
                                 bottom = innerPadding.calculateBottomPadding()
@@ -274,7 +280,7 @@ fun CadenceApp(
                             onPlayPlaylist = viewModel::playPlaylist,
                             onQueuePlaylist = viewModel::queuePlaylist,
                             onImportLocalAudio = { localAudioLauncher.launch(arrayOf("audio/*")) },
-                            onGoToSearch = { navController.navigate("find") },
+                            onGoToSearch = { navigateDockTab("find") },
                             bottomPadding = PaddingValues(
                                 top = innerPadding.calculateTopPadding(),
                                 bottom = innerPadding.calculateBottomPadding()
@@ -443,6 +449,7 @@ fun CadenceApp(
                     onNext = viewModel::playNextEpisode,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .zIndex(1f)
                         .navigationBarsPadding()
                         .padding(start = 12.dp, end = 12.dp, bottom = if (showDock) 74.dp else 14.dp)
                 )
@@ -453,15 +460,10 @@ fun CadenceApp(
                 FloatingPillDock(
                     labels = DockTabs,
                     selectedRoute = currentRoute,
-                    onSelect = { route ->
-                        navController.navigate(route) {
-                            popUpTo("now") { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    },
+                    onSelect = ::navigateDockTab,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .zIndex(2f)
                         .navigationBarsPadding()
                         .padding(bottom = 14.dp)
                 )
