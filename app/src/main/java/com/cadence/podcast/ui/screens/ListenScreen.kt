@@ -95,9 +95,11 @@ fun ListenScreen(
     val palette = LocalCadencePalette.current
     var sheetEpisode by remember { mutableStateOf<Episode?>(null) }
 
-    val orderedFeed = remember(queue, episodes) {
-        val queuedIds = queue.map { it.id }.toSet()
-        queue + episodes.filterNot { it.id in queuedIds }
+    val queueIndexById = remember(queue) {
+        queue.mapIndexed { index, episode -> episode.id to index }.toMap()
+    }
+    val orderedFeed = remember(queue, episodes, queueIndexById) {
+        queue + episodes.filterNot { it.id in queueIndexById }
     }
     val deckEpisode = playbackState.currentEpisode ?: orderedFeed.firstOrNull()
 
@@ -382,9 +384,6 @@ fun ListenScreen(
                 )
             }
         } else {
-            val queueIndexById = remember(queue) {
-                queue.mapIndexed { index, episode -> episode.id to index }.toMap()
-            }
             itemsIndexed(orderedFeed, key = { _, ep -> ep.id }) { idx, ep ->
                 val isCurrent = playbackState.currentEpisode?.id == ep.id
                 val queueIndex = queueIndexById[ep.id] ?: -1
