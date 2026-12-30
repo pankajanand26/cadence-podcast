@@ -57,6 +57,15 @@ data class DiscoverUiState(
     val categories: List<String> = CuratedCatalog.categories
 )
 
+data class UrlImportState(
+    val isActive: Boolean = false,
+    val url: String = "",
+    val isLoading: Boolean = false,
+    val statusMessage: String = "",
+    val errorMessage: String? = null,
+    val elapsedSeconds: Int = 0
+)
+
 class CadenceViewModel(
     private val repository: PodcastRepository,
     val playbackController: PlaybackController
@@ -136,6 +145,9 @@ class CadenceViewModel(
     private val _discoverState = MutableStateFlow(DiscoverUiState())
     val discoverState: StateFlow<DiscoverUiState> = _discoverState.asStateFlow()
 
+    private val _urlImportState = MutableStateFlow(UrlImportState())
+    val urlImportState: StateFlow<UrlImportState> = _urlImportState.asStateFlow()
+
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
@@ -150,6 +162,8 @@ class CadenceViewModel(
     }
 
     private var searchJob: Job? = null
+    private var urlImportJob: Job? = null
+    private var urlTimerJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -274,16 +288,85 @@ class CadenceViewModel(
         password: String = "",
         onOpened: (String) -> Unit
     ) {
-        viewModelScope.launch {
-            showToast("Resolving source…")
-            repository.resolveAndPreviewPodcast(rawUrl, username, password)
-                .onSuccess { podcast ->
-                    repository.setSubscribed(podcast.id, true)
-                    showToast("Added ${podcast.title}")
-                    onOpened(podcast.id)
-                }
-                .onFailure { showToast(it.message ?: "Failed to add URL") }
+        val cleanedUrl = com.cadence.podcast.data.sources.YouTubeAudioResolver.extractFirstUrl(rawUrl)
+        if (cleanedUrl.isBlank()) {
+            _urlImportState.value = UrlImportState(
+                isActive = true,
+                url = rawUrl.trim(),
+                isLoading = false,
+                errorMessage = "Enter a valid podcast or YouTube URL."
+            )
+            return
         }
+
+        urlImportJob?.cancel()
+        urlTimerJob?.cancel()
+        val isSingleYouTube = com.cadence.podcast.data.sources.YouTubeAudioResolver.isYouTubeWatchUrl(cleanedUrl)
+        val initialStatus = if (isSingleYouTube) "Extracting YouTube audio stream…" else "Resolving source feed…"
+        _urlImportState.value = UrlImportState(
+            isActive = true,
+            url = cleanedUrl,
+            isLoading = true,
+            statusMessage = initialStatus,
+            errorMessage = null,
+            elapsedSeconds = 0
+        )
+
+        urlTimerJob = viewModelScope.launch {
+            var secs = 0
+            while (true) {
+                delay(1_000L)
+                secs++
+                _urlImportState.update { state ->
+                    if (!state.isLoading) state else state.copy(elapsedSeconds = secs)
+                }
+            }
+        }
+
+        urlImportJob = viewModelScope.launch {
+            try {
+                val result = repository.resolveAndPreviewPodcast(cleanedUrl, username, password)
+                result
+                    .onSuccess { podcast ->
+                        repository.setSubscribed(podcast.id, true)
+                        urlTimerJob?.cancel()
+                        _urlImportState.value = UrlImportState()
+                        showToast(if (isSingleYouTube) "Added to YouTube Audio" else "Added ${podcast.title}")
+                        onOpened(podcast.id)
+                    }
+                    .onFailure { err ->
+                        urlTimerJob?.cancel()
+                        val msg = err.message?.takeIf { it.isNotBlank() } ?: "Failed to add URL (${err.javaClass.simpleName})"
+                        _urlImportState.update {
+                            it.copy(isLoading = false, statusMessage = "", errorMessage = msg)
+                        }
+                        showToast(msg)
+                    }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                urlTimerJob?.cancel()
+                val msg = com.cadence.podcast.data.sources.YouTubeAudioResolver.formatExtractionError(t)
+                _urlImportState.update {
+                    it.copy(isLoading = false, statusMessage = "", errorMessage = msg)
+                }
+                showToast(msg)
+            }
+        }
+    }
+
+    fun cancelUrlImport() {
+        urlImportJob?.cancel()
+        urlTimerJob?.cancel()
+        _urlImportState.update {
+            it.copy(isLoading = false, statusMessage = "", errorMessage = "Cancelled.")
+        }
+    }
+
+    fun dismissUrlImport() {
+        urlImportJob?.cancel()
+        urlTimerJob?.cancel()
+        _urlImportState.value = UrlImportState()
     }
 
     private val podcastFlows = java.util.concurrent.ConcurrentHashMap<String, StateFlow<Podcast?>>()
@@ -323,6 +406,10 @@ class CadenceViewModel(
         }
 
     fun refreshSinglePodcast(podcast: Podcast) {
+        if (podcast.feedUrl.startsWith("youtube://") || podcast.feedUrl.startsWith("local://")) {
+            showToast("Share or paste a new link to add more items")
+            return
+        }
         viewModelScope.launch {
             _refreshingPodcastIds.update { it + podcast.id }
             try {
@@ -409,6 +496,11 @@ class CadenceViewModel(
             repository.clearQueue()
             showToast("Queue cleared")
         }
+    }
+
+    fun cycleRepeatMode() {
+        val next = playbackController.cycleRepeatMode()
+        showToast("Repeat: ${next.label}")
     }
 
     fun moveQueueItem(from: Int, to: Int) {

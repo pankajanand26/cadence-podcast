@@ -27,13 +27,24 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import com.cadence.podcast.data.model.PlaybackState
+import com.cadence.podcast.data.model.RepeatMode as CadenceRepeatMode
+import com.cadence.podcast.data.sources.YouTubeAudioResolver
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -385,11 +396,14 @@ fun TimelineEpisodeRow(
     isPlaying: Boolean,
     onLoadClick: () -> Unit,
     onOpenDetails: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isQueued: Boolean = false,
+    onQueueClick: (() -> Unit)? = null
 ) {
     val palette = LocalCadencePalette.current
     val spec = remember(episode.podcastTitle) { posterSpecFor(episode.podcastTitle) }
     val num = (index + 1).toString().padStart(2, '0')
+    val isYouTube = remember(episode.audioUrl) { YouTubeAudioResolver.isYouTubeWatchUrl(episode.audioUrl) }
 
     Column(
         modifier = modifier
@@ -400,7 +414,7 @@ fun TimelineEpisodeRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -435,20 +449,40 @@ fun TimelineEpisodeRow(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(spec.bg)
+                            .background(if (isYouTube) palette.signalRed else spec.bg)
                             .border(0.5.dp, Color.Black.copy(alpha = 0.2f), CircleShape)
                     )
                     Text(
-                        text = episode.podcastTitle.uppercase(),
+                        text = if (isYouTube) "YOUTUBE · ${episode.podcastTitle.uppercase()}" else episode.podcastTitle.uppercase(),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isYouTube) palette.signalRed else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+
+            if (onQueueClick != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (isQueued) palette.volt else palette.keySurface)
+                        .border(1.dp, if (isQueued) palette.onVolt else palette.hairline, RoundedCornerShape(4.dp))
+                        .clickable(onClick = onQueueClick)
+                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (isQueued) "IN Q" else "+Q",
+                        style = MonoStyle.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = if (isQueued) palette.onVolt else MaterialTheme.colorScheme.onBackground
+                        )
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+            }
 
             val durLabel = when {
                 episode.isPlayed -> "DONE"
@@ -636,6 +670,435 @@ fun BottomRightTransportCluster(
                 tint = iconColor,
                 modifier = Modifier.size(20.dp)
             )
+        }
+    }
+}
+
+/**
+ * Full-width tactile Mini-Player Strip pinned at the bottom of the app:
+ * - Hairline Signal Red playback progress bar along the top edge
+ * - Left: Queue button (with live item count & loop highlight) opening QueueModalSheet
+ * - Center (clickable): artwork + title + source/time -> opens full NowPlayingModal
+ * - Right: Electric Volt Play/Pause + Next controls
+ */
+@Composable
+fun BottomPlayerStrip(
+    playbackState: PlaybackState,
+    queueCount: Int,
+    onOpenQueue: () -> Unit,
+    onOpenPlayer: () -> Unit,
+    onStartOrTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalCadencePalette.current
+    val episode = playbackState.currentEpisode
+    val isYouTube = remember(episode?.audioUrl) {
+        episode != null && YouTubeAudioResolver.isYouTubeWatchUrl(episode.audioUrl)
+    }
+    val shellBg = if (palette.isDark) Color(0xFF1A1A18) else Color(0xFF111111)
+    val shellBorder = if (palette.isDark) Color(0xFF333330) else Color(0xFF111111)
+    val primaryInk = Color(0xFFF5F5F0)
+    val mutedInk = Color(0xFFAFAFA8)
+
+    val progress = if (episode != null && playbackState.durationMs > 0L) {
+        (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(shellBg)
+            .border(1.dp, shellBorder, RoundedCornerShape(12.dp))
+    ) {
+        // Hairline top progress bar
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.5.dp)
+                .background(Color(0xFF2B2B27))
+        ) {
+            if (progress > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress)
+                        .height(2.5.dp)
+                        .background(if (playbackState.repeatMode != CadenceRepeatMode.OFF) palette.volt else palette.signalRed)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // LEFT: Queue button with item count & loop badge
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (playbackState.repeatMode != CadenceRepeatMode.OFF) palette.volt else Color(0xFF242420))
+                    .border(
+                        1.dp,
+                        if (playbackState.repeatMode != CadenceRepeatMode.OFF) palette.onVolt else Color(0xFF3A3A35),
+                        RoundedCornerShape(8.dp)
+                    )
+                    .clickable(onClick = onOpenQueue)
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val qTint = if (playbackState.repeatMode != CadenceRepeatMode.OFF) palette.onVolt else primaryInk
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                        contentDescription = "Open queue",
+                        tint = qTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = queueCount.toString(),
+                        style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = qTint)
+                    )
+                }
+            }
+
+            // CENTER: Tap anywhere to expand full-fledged seekable player
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onOpenPlayer)
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (episode != null) {
+                    ArtworkImage(
+                        url = episode.displayArtwork,
+                        title = episode.podcastTitle,
+                        modifier = Modifier.size(36.dp),
+                        cornerRadius = 6.dp
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = episode.title,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = primaryInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val timeText = if (playbackState.durationMs > 0L) {
+                            "${TimeUtils.formatDuration(playbackState.positionMs)} / ${TimeUtils.formatDuration(playbackState.durationMs)}"
+                        } else {
+                            TimeUtils.formatDuration(playbackState.positionMs)
+                        }
+                        val sourcePrefix = if (isYouTube) "YT" else episode.podcastTitle.uppercase().take(16)
+                        Text(
+                            text = "$sourcePrefix · $timeText",
+                            style = MonoStyle.copy(
+                                color = if (isYouTube) palette.signalRed else mutedInk
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Nothing playing",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = primaryInk,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "TAP TO START · QUEUE ON LEFT",
+                            style = MonoStyle.copy(color = mutedInk),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // RIGHT: Electric Volt Play/Pause + Next
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(palette.volt)
+                    .clickable(onClick = onStartOrTogglePlay),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (playbackState.isPlaying) "Pause" else "Play",
+                    tint = palette.onVolt,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onNext),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipNext,
+                    contentDescription = "Next episode",
+                    tint = primaryInk,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Shared Up Next Queue modal supporting mixed Podcast + YouTube items, reordering,
+ * removal, clear, and Repeat/Loop mode toggle (OFF / LOOP ALL / LOOP ONE).
+ */
+@androidx.compose.material3.ExperimentalMaterial3Api
+@Composable
+fun QueueModalSheet(
+    currentEpisode: Episode?,
+    isPlaying: Boolean,
+    queue: List<Episode>,
+    repeatMode: CadenceRepeatMode,
+    onCycleRepeatMode: () -> Unit,
+    onPlayEpisode: (Episode) -> Unit,
+    onOpenPlayer: () -> Unit,
+    onMoveItem: (from: Int, to: Int) -> Unit,
+    onRemoveItem: (String) -> Unit,
+    onClearQueue: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalCadencePalette.current
+    val loopActive = repeatMode != CadenceRepeatMode.OFF
+
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "QUEUE · ${queue.size}",
+                    style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold)
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (loopActive) palette.volt else palette.keySurface)
+                            .border(1.dp, if (loopActive) palette.onVolt else palette.hairline, RoundedCornerShape(4.dp))
+                            .clickable(onClick = onCycleRepeatMode)
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (repeatMode == CadenceRepeatMode.REPEAT_ONE) {
+                                Icons.Rounded.RepeatOne
+                            } else {
+                                Icons.Rounded.Repeat
+                            },
+                            contentDescription = repeatMode.label,
+                            tint = if (loopActive) palette.onVolt else MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = repeatMode.shortLabel,
+                            style = MonoStyle.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = if (loopActive) palette.onVolt else MaterialTheme.colorScheme.onBackground
+                            )
+                        )
+                    }
+                    if (queue.isNotEmpty()) {
+                        Text(
+                            text = "CLEAR",
+                            style = MonoStyle.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .border(1.dp, palette.hairline, RoundedCornerShape(4.dp))
+                                .clickable(onClick = onClearQueue)
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+
+            if (currentEpisode != null) {
+                val curYt = remember(currentEpisode.audioUrl) {
+                    YouTubeAudioResolver.isYouTubeWatchUrl(currentEpisode.audioUrl)
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.deckSurface)
+                        .border(1.dp, palette.deckRule, RoundedCornerShape(8.dp))
+                        .clickable {
+                            onDismiss()
+                            onOpenPlayer()
+                        }
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ArtworkImage(
+                        url = currentEpisode.displayArtwork,
+                        title = currentEpisode.podcastTitle,
+                        modifier = Modifier.size(40.dp),
+                        cornerRadius = 6.dp
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = (if (isPlaying) "NOW PLAYING" else "LOADED") +
+                                if (curYt) " · YOUTUBE" else "",
+                            style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.volt)
+                        )
+                        Text(
+                            text = currentEpisode.title,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = palette.deckInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = "OPEN →",
+                        style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.volt)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(thickness = 1.dp, color = palette.hairline)
+
+            if (queue.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("Queue is empty", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        "Tap +Q on any podcast episode or YouTube audio video to queue them sequentially.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                ) {
+                    itemsIndexed(queue, key = { _, ep -> "q_${ep.id}" }) { idx, ep ->
+                        val isCurrent = currentEpisode?.id == ep.id
+                        val isYt = remember(ep.audioUrl) { YouTubeAudioResolver.isYouTubeWatchUrl(ep.audioUrl) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (isCurrent) palette.keySurface else Color.Transparent)
+                                .clickable { onPlayEpisode(ep) }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = (idx + 1).toString().padStart(2, '0'),
+                                style = MonoStyle.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isCurrent) palette.signalRed else MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier.width(24.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ep.title,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isYt) "YOUTUBE · AUDIO" else ep.podcastTitle.uppercase(),
+                                    style = MonoStyle.copy(
+                                        color = if (isYt) palette.signalRed else MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (idx > 0) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowUpward,
+                                    contentDescription = "Move up",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .clickable { onMoveItem(idx, idx - 1) }
+                                        .padding(4.dp)
+                                )
+                            }
+                            if (idx < queue.lastIndex) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowDownward,
+                                    contentDescription = "Move down",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .clickable { onMoveItem(idx, idx + 1) }
+                                        .padding(4.dp)
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Remove",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable { onRemoveItem(ep.id) }
+                                    .padding(4.dp)
+                            )
+                        }
+                        HorizontalDivider(thickness = 1.dp, color = palette.hairline)
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
         }
     }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import com.cadence.podcast.data.local.EpisodeDao
 import com.cadence.podcast.data.model.DownloadStatus
 import com.cadence.podcast.data.model.Episode
+import com.cadence.podcast.data.sources.YouTubeAudioResolver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -18,7 +19,8 @@ import java.util.concurrent.ConcurrentHashMap
 class EpisodeDownloadManager(
     private val context: Context,
     private val client: OkHttpClient,
-    private val episodeDao: EpisodeDao
+    private val episodeDao: EpisodeDao,
+    private val youTubeAudioResolver: YouTubeAudioResolver? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
@@ -34,60 +36,106 @@ class EpisodeDownloadManager(
 
         val job = scope.launch {
             episodeDao.updateDownloadState(episode.id, DownloadStatus.DOWNLOADING.name, 0f, null, episode.fileSizeBytes)
-            val ext = guessExtension(episode.audioUrl, episode.mimeType)
-            val showDir = File(downloadRoot, episode.podcastId).apply { mkdirs() }
-            val destFile = File(showDir, "${episode.id}.$ext")
-            val tempFile = File(showDir, "${episode.id}.$ext.part")
+
+            val isYouTube = YouTubeAudioResolver.isYouTubeWatchUrl(episode.audioUrl)
+            val resolvedAudio = if (isYouTube) {
+                val resolver = youTubeAudioResolver
+                if (resolver == null) {
+                    episodeDao.updateDownloadState(episode.id, DownloadStatus.FAILED.name, 0f, null, episode.fileSizeBytes)
+                    activeJobs.remove(episode.id)
+                    return@launch
+                }
+                val result = resolver.resolveAudio(episode.audioUrl).getOrNull()
+                if (result == null) {
+                    episodeDao.updateDownloadState(episode.id, DownloadStatus.FAILED.name, 0f, null, episode.fileSizeBytes)
+                    activeJobs.remove(episode.id)
+                    return@launch
+                }
+                if (result.durationMs > 0L && episode.durationMs == 0L) {
+                    episodeDao.updatePosition(episode.id, episode.positionMs, result.durationMs)
+                }
+                result
+            } else null
+
+            var activeAudio = resolvedAudio
+            var retriedRefresh = false
+            var tempFile: File? = null
 
             try {
-                val request = Request.Builder().url(episode.audioUrl).build()
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IllegalStateException("HTTP ${response.code}")
-                    }
-                    val body = response.body ?: throw IllegalStateException("Empty response")
-                    val totalBytes = body.contentLength().takeIf { it > 0 } ?: episode.fileSizeBytes
-                    var downloaded = 0L
-                    var lastReportMs = 0L
+                while (true) {
+                    val targetUrl = activeAudio?.streamUrl ?: episode.audioUrl
+                    val targetMime = activeAudio?.mimeType ?: episode.mimeType
+                    val ext = activeAudio?.fileSuffix ?: guessExtension(targetUrl, targetMime)
+                    val showDir = File(downloadRoot, episode.podcastId).apply { mkdirs() }
+                    val destFile = File(showDir, "${episode.id}.$ext")
+                    val currentTemp = File(showDir, "${episode.id}.$ext.part")
+                    tempFile = currentTemp
 
-                    body.byteStream().use { input ->
-                        FileOutputStream(tempFile).use { output ->
-                            val buffer = ByteArray(16 * 1024)
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read == -1) break
-                                output.write(buffer, 0, read)
-                                downloaded += read
-                                val now = System.currentTimeMillis()
-                                if (now - lastReportMs > 350L) {
-                                    lastReportMs = now
-                                    val progress = if (totalBytes > 0) {
-                                        (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f)
-                                    } else 0.5f
-                                    episodeDao.updateDownloadState(
-                                        episode.id,
-                                        DownloadStatus.DOWNLOADING.name,
-                                        progress,
-                                        null,
-                                        downloaded
-                                    )
+                    val request = Request.Builder().url(targetUrl).build()
+                    val shouldRetry = client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            if (isYouTube && !retriedRefresh && YouTubeAudioResolver.isRetryableHttpCode(response.code)) {
+                                true
+                            } else {
+                                throw IllegalStateException("HTTP ${response.code}")
+                            }
+                        } else {
+                            val body = response.body ?: throw IllegalStateException("Empty response")
+                            val totalBytes = body.contentLength().takeIf { it > 0 } ?: episode.fileSizeBytes
+                            var downloaded = 0L
+                            var lastReportMs = 0L
+
+                            body.byteStream().use { input ->
+                                FileOutputStream(currentTemp).use { output ->
+                                    val buffer = ByteArray(16 * 1024)
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read == -1) break
+                                        output.write(buffer, 0, read)
+                                        downloaded += read
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastReportMs > 350L) {
+                                            lastReportMs = now
+                                            val progress = if (totalBytes > 0) {
+                                                (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f)
+                                            } else 0.5f
+                                            episodeDao.updateDownloadState(
+                                                episode.id,
+                                                DownloadStatus.DOWNLOADING.name,
+                                                progress,
+                                                null,
+                                                downloaded
+                                            )
+                                        }
+                                    }
                                 }
                             }
+
+                            if (destFile.exists()) destFile.delete()
+                            currentTemp.renameTo(destFile)
+                            episodeDao.updateDownloadState(
+                                episode.id,
+                                DownloadStatus.DOWNLOADED.name,
+                                1.0f,
+                                destFile.absolutePath,
+                                destFile.length()
+                            )
+                            false
                         }
                     }
 
-                    if (destFile.exists()) destFile.delete()
-                    tempFile.renameTo(destFile)
-                    episodeDao.updateDownloadState(
-                        episode.id,
-                        DownloadStatus.DOWNLOADED.name,
-                        1.0f,
-                        destFile.absolutePath,
-                        destFile.length()
-                    )
+                    if (shouldRetry) {
+                        retriedRefresh = true
+                        currentTemp.delete()
+                        activeAudio = youTubeAudioResolver?.resolveAudio(episode.audioUrl, forceRefresh = true)?.getOrNull()
+                            ?: throw IllegalStateException("Unable to refresh YouTube audio stream")
+                        continue
+                    }
+                    break
                 }
-            } catch (_: Exception) {
-                tempFile.delete()
+            } catch (e: Exception) {
+                android.util.Log.w("EpisodeDownloadManager", "Download failed for ${episode.id}: ${e.message}", e)
+                tempFile?.delete()
                 episodeDao.updateDownloadState(episode.id, DownloadStatus.FAILED.name, 0f, null, episode.fileSizeBytes)
             } finally {
                 activeJobs.remove(episode.id)

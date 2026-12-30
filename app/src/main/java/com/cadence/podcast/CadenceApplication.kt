@@ -4,6 +4,7 @@ import android.app.Application
 import com.cadence.podcast.data.local.CadenceDatabase
 import com.cadence.podcast.data.local.SettingsDataStore
 import com.cadence.podcast.data.repository.PodcastRepository
+import com.cadence.podcast.data.sources.YouTubeAudioResolver
 import com.cadence.podcast.playback.PlaybackController
 import com.cadence.podcast.work.EpisodeDownloadManager
 import com.cadence.podcast.work.FeedRefreshWorker
@@ -22,19 +23,66 @@ class AppContainer(application: Application) {
         .followRedirects(true)
         .followSslRedirects(true)
         .addInterceptor { chain ->
-            val request = chain.request().newBuilder()
-                .header("User-Agent", "CadencePodcast/1.0 (Android; RSS/Podcasting2.0)")
-                .build()
-            chain.proceed(request)
+            val req = chain.request()
+            val updated = if (req.header("User-Agent") == null) {
+                req.newBuilder()
+                    .header("User-Agent", "CadencePodcast/1.0 (Android; RSS/Podcasting2.0)")
+                    .build()
+            } else {
+                req
+            }
+            chain.proceed(updated)
+        }
+        .build()
+
+    val youTubeHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(YouTubeAudioResolver.ipv4FirstDns())
+        .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(40, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .cookieJar(YouTubeAudioResolver.inMemoryCookieJar())
+        .build()
+
+    val mediaHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(YouTubeAudioResolver.ipv4FirstDns())
+        .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .addInterceptor { chain ->
+            val req = chain.request()
+            val host = req.url.host
+            val isYouTubeHost = YouTubeAudioResolver.isYouTubeMediaHost(host)
+            val builder = req.newBuilder()
+            if (req.header("User-Agent") == null) {
+                builder.header(
+                    "User-Agent",
+                    if (isYouTubeHost) YouTubeAudioResolver.DEFAULT_USER_AGENT
+                    else "CadencePodcast/1.0 (Android; RSS/Podcasting2.0)"
+                )
+            }
+            if (isYouTubeHost && req.header("Accept") == null) {
+                builder.header("Accept", "*/*")
+            }
+            chain.proceed(builder.build())
         }
         .build()
 
     val database: CadenceDatabase = CadenceDatabase.getInstance(application)
     val settingsStore: SettingsDataStore = SettingsDataStore(application)
+    val youTubeAudioResolver: YouTubeAudioResolver = YouTubeAudioResolver(youTubeHttpClient)
     val downloadManager: EpisodeDownloadManager = EpisodeDownloadManager(
         context = application,
-        client = okHttpClient,
-        episodeDao = database.episodeDao()
+        client = mediaHttpClient,
+        episodeDao = database.episodeDao(),
+        youTubeAudioResolver = youTubeAudioResolver
     )
     val repository: PodcastRepository = PodcastRepository(
         context = application,
@@ -47,7 +95,8 @@ class AppContainer(application: Application) {
         playlistDao = database.playlistDao(),
         playbackEventDao = database.playbackEventDao(),
         settingsStore = settingsStore,
-        downloadManager = downloadManager
+        downloadManager = downloadManager,
+        youTubeAudioResolver = youTubeAudioResolver
     )
     val playbackController: PlaybackController = PlaybackController(application, repository)
 }

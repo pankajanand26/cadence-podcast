@@ -289,6 +289,18 @@ data class CuratedPack(
     val podcasts: List<DiscoveredPodcast>
 )
 
+enum class RepeatMode(val shortLabel: String, val label: String) {
+    OFF("LOOP OFF", "Off"),
+    REPEAT_ALL("LOOP ALL", "Loop Queue"),
+    REPEAT_ONE("LOOP ONE", "Loop Episode");
+
+    fun next(): RepeatMode = when (this) {
+        OFF -> REPEAT_ALL
+        REPEAT_ALL -> REPEAT_ONE
+        REPEAT_ONE -> OFF
+    }
+}
+
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.LIGHT,
     val regionCode: String = "in",
@@ -302,7 +314,8 @@ data class AppSettings(
     val refreshIntervalHours: Int = 4,
     val keepLatestEpisodesPerShow: Int = 3,
     val streamOnCellular: Boolean = true,
-    val continuousQueuePlayback: Boolean = true
+    val continuousQueuePlayback: Boolean = true,
+    val repeatMode: RepeatMode = RepeatMode.OFF
 )
 
 data class PlaybackState(
@@ -314,6 +327,7 @@ data class PlaybackState(
     val playbackSpeed: Float = 1.0f,
     val trimSilence: Boolean = false,
     val voiceBoost: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
     val sleepTimerOption: SleepTimerOption = SleepTimerOption.OFF,
     val sleepTimerRemainingMs: Long? = null,
     val chapters: List<Chapter> = emptyList(),

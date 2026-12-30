@@ -43,9 +43,10 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.cadence.podcast.data.model.Episode
 import com.cadence.podcast.data.model.ThemeMode
-import com.cadence.podcast.ui.components.BottomRightTransportCluster
+import com.cadence.podcast.ui.components.BottomPlayerStrip
 import com.cadence.podcast.ui.components.FloatingPillDock
 import com.cadence.podcast.ui.components.PlaylistPickerSheet
+import com.cadence.podcast.ui.components.QueueModalSheet
 import com.cadence.podcast.ui.screens.DiscoverScreen
 import com.cadence.podcast.ui.screens.LibraryScreen
 import com.cadence.podcast.ui.screens.ListenScreen
@@ -64,10 +65,12 @@ private val DockTabs = listOf(
     "find" to "Find"
 )
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun CadenceApp(
     viewModel: CadenceViewModel,
     incomingSharedUrl: String? = null,
+    incomingSharedNonce: Long = 0L,
     onConsumeSharedUrl: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -87,6 +90,7 @@ fun CadenceApp(
     val playbackState by viewModel.playbackState.collectAsState()
     val bookmarks by viewModel.currentBookmarks.collectAsState()
     val discoverState by viewModel.discoverState.collectAsState()
+    val urlImportState by viewModel.urlImportState.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val selectedStatsPeriod by viewModel.selectedStatsPeriod.collectAsState()
     val listeningStats by viewModel.listeningStats.collectAsState()
@@ -94,7 +98,9 @@ fun CadenceApp(
     val episodeCountsByPodcast by viewModel.episodeCountsByPodcast.collectAsState()
 
     var playerExpanded by remember { mutableStateOf(false) }
+    var showQueueSheet by remember { mutableStateOf(false) }
     var playlistPickerEpisode by remember { mutableStateOf<Episode?>(null) }
+    val queuedEpisodeIds = remember(queueEpisodes) { queueEpisodes.map { it.id }.toSet() }
 
     val opmlImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -142,8 +148,18 @@ fun CadenceApp(
         }
     }
 
-    LaunchedEffect(incomingSharedUrl) {
+    LaunchedEffect(playbackState.errorMessage) {
+        val err = playbackState.errorMessage
+        if (!err.isNullOrBlank() && !playerExpanded) {
+            snackbarHostState.showSnackbar(err)
+        }
+    }
+
+    LaunchedEffect(incomingSharedUrl, incomingSharedNonce) {
         if (!incomingSharedUrl.isNullOrBlank()) {
+            navController.navigate("find") {
+                launchSingleTop = true
+            }
             viewModel.addPodcastByUrl(incomingSharedUrl) { podcastId ->
                 navController.navigate("podcast/$podcastId")
             }
@@ -182,7 +198,7 @@ fun CadenceApp(
                         hostState = snackbarHostState,
                         modifier = Modifier
                             .navigationBarsPadding()
-                            .padding(bottom = if (showDock) 128.dp else 68.dp)
+                            .padding(bottom = if (showDock) 144.dp else 86.dp)
                     )
                 }
             ) { innerPadding ->
@@ -222,7 +238,7 @@ fun CadenceApp(
                             onToggleTrimSilence = { viewModel.playbackController.toggleTrimSilence() },
                             onToggleVoiceBoost = { viewModel.playbackController.toggleVoiceBoost() },
                             onExpandStudio = { playerExpanded = true },
-                            onQueueEpisode = { viewModel.addToQueue(it.id, playNext = true) },
+                            onQueueEpisode = { viewModel.addToQueue(it.id, playNext = false) },
                             onRemoveFromQueue = viewModel::removeFromQueue,
                             onMoveQueueItem = viewModel::moveQueueItem,
                             onClearQueue = viewModel::clearQueue,
@@ -284,6 +300,9 @@ fun CadenceApp(
                                     navController.navigate("podcast/$id")
                                 }
                             },
+                            urlImportState = urlImportState,
+                            onCancelUrlImport = viewModel::cancelUrlImport,
+                            onDismissUrlImport = viewModel::dismissUrlImport,
                             bottomPadding = PaddingValues(
                                 top = innerPadding.calculateTopPadding(),
                                 bottom = innerPadding.calculateBottomPadding()
@@ -346,6 +365,7 @@ fun CadenceApp(
                             playbackEvents = playbackEvents,
                             isLoadingEpisodes = podcastId in refreshingIds,
                             currentEpisodeId = playbackState.currentEpisode?.id,
+                            queuedEpisodeIds = queuedEpisodeIds,
                             isPlaying = playbackState.isPlaying,
                             onBack = { navController.popBackStack() },
                             onToggleSubscribe = viewModel::toggleSubscription,
@@ -353,7 +373,13 @@ fun CadenceApp(
                             onSetShowSpeed = viewModel::setShowSpeed,
                             onSetAutoDownload = viewModel::setShowAutoDownload,
                             onPlayEpisode = viewModel::playEpisode,
-                            onQueueEpisode = { viewModel.addToQueue(it.id, playNext = true) },
+                            onQueueEpisode = { ep ->
+                                if (ep.id in queuedEpisodeIds) {
+                                    viewModel.removeFromQueue(ep.id)
+                                } else {
+                                    viewModel.addToQueue(ep.id, playNext = false)
+                                }
+                            },
                             onAddEpisodeToPlaylist = { playlistPickerEpisode = it },
                             onDownloadEpisode = viewModel::toggleDownload,
                             onTogglePlayed = viewModel::togglePlayed,
@@ -400,18 +426,25 @@ fun CadenceApp(
                 }
             }
 
-            // Bottom-right tactile transport control capsule (Previous / Start-Play-Pause / Next)
+            // Full-width tactile Mini-Player Strip (Queue on left / tap center to open full player / Play-Pause & Next on right)
             if (showTransportCluster) {
-                BottomRightTransportCluster(
-                    isPlaying = playbackState.isPlaying,
-                    hasLoadedEpisode = playbackState.currentEpisode != null,
-                    onPrevious = viewModel::playPreviousEpisode,
+                BottomPlayerStrip(
+                    playbackState = playbackState,
+                    queueCount = queueEpisodes.size,
+                    onOpenQueue = { showQueueSheet = true },
+                    onOpenPlayer = {
+                        if (playbackState.currentEpisode != null) {
+                            playerExpanded = true
+                        } else {
+                            viewModel.startOrTogglePlay()
+                        }
+                    },
                     onStartOrTogglePlay = viewModel::startOrTogglePlay,
                     onNext = viewModel::playNextEpisode,
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
+                        .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(end = 16.dp, bottom = if (showDock) 78.dp else 18.dp)
+                        .padding(start = 12.dp, end = 12.dp, bottom = if (showDock) 74.dp else 14.dp)
                 )
             }
 
@@ -430,7 +463,7 @@ fun CadenceApp(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(bottom = 18.dp)
+                        .padding(bottom = 14.dp)
                 )
             }
 
@@ -461,7 +494,32 @@ fun CadenceApp(
                     onDeleteBookmark = viewModel::deleteBookmark,
                     onPlayQueueItem = viewModel::playEpisode,
                     onRemoveQueueItem = viewModel::removeFromQueue,
-                    onOpenShow = { id -> navController.navigate("podcast/$id") }
+                    onOpenShow = { id -> navController.navigate("podcast/$id") },
+                    onRetry = { viewModel.playbackController.retryCurrent() },
+                    onOpenQueue = { showQueueSheet = true },
+                    onCycleRepeatMode = viewModel::cycleRepeatMode
+                )
+            }
+
+            if (showQueueSheet) {
+                QueueModalSheet(
+                    currentEpisode = playbackState.currentEpisode,
+                    isPlaying = playbackState.isPlaying,
+                    queue = queueEpisodes,
+                    repeatMode = playbackState.repeatMode,
+                    onCycleRepeatMode = viewModel::cycleRepeatMode,
+                    onPlayEpisode = { ep ->
+                        viewModel.playEpisode(ep)
+                    },
+                    onOpenPlayer = {
+                        if (playbackState.currentEpisode != null) {
+                            playerExpanded = true
+                        }
+                    },
+                    onMoveItem = viewModel::moveQueueItem,
+                    onRemoveItem = viewModel::removeFromQueue,
+                    onClearQueue = viewModel::clearQueue,
+                    onDismiss = { showQueueSheet = false }
                 )
             }
 

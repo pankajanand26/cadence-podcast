@@ -55,7 +55,7 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val app = application as CadenceApplication
-        val okHttpFactory = OkHttpDataSource.Factory(app.container.okHttpClient)
+        val okHttpFactory = OkHttpDataSource.Factory(app.container.mediaHttpClient)
         val dataSourceFactory = DefaultDataSource.Factory(this, okHttpFactory)
 
         val audioAttributes = AudioAttributes.Builder()
@@ -67,6 +67,10 @@ class PlaybackService : MediaSessionService() {
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
+            .build()
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
             .build()
 
         exoPlayer.addListener(object : Player.Listener {
@@ -87,16 +91,32 @@ class PlaybackService : MediaSessionService() {
                     val finishedId = exoPlayer.currentMediaItem?.mediaId ?: return
                     flushListeningDelta(completed = true, overrideEpisodeId = finishedId)
                     serviceScope.launch {
-                        app.container.repository.markPlayed(finishedId, true)
                         val settings = app.container.settingsStore.settingsFlow.first()
-                        if (settings.continuousQueuePlayback) {
-                            val next = app.container.repository.popNextInQueue(finishedId)
-                            if (next != null) {
-                                val nextItem = buildMediaItem(next)
+                        val shouldMarkPlayed = settings.repeatMode != com.cadence.podcast.data.model.RepeatMode.REPEAT_ONE
+                        if (shouldMarkPlayed) {
+                            app.container.repository.markPlayed(finishedId, true)
+                        }
+                        if (settings.repeatMode == com.cadence.podcast.data.model.RepeatMode.REPEAT_ONE) {
+                            exoPlayer.seekTo(0L)
+                            exoPlayer.play()
+                            return@launch
+                        }
+                        val next = app.container.repository.resolveNextInQueue(
+                            finishedEpisodeId = finishedId,
+                            continuousQueuePlayback = settings.continuousQueuePlayback,
+                            repeatMode = settings.repeatMode
+                        )
+                        if (next != null) {
+                            val nextUri = app.container.repository.resolvePlayableAudioUri(next).getOrNull()
+                            if (nextUri != null) {
+                                val nextItem = buildMediaItem(next, overrideUri = nextUri)
                                 exoPlayer.setMediaItem(nextItem)
                                 exoPlayer.prepare()
-                                exoPlayer.seekTo(next.positionMs)
+                                val startPos = if (settings.repeatMode == com.cadence.podcast.data.model.RepeatMode.REPEAT_ALL) 0L else next.positionMs
+                                exoPlayer.seekTo(startPos)
                                 exoPlayer.play()
+                                app.container.settingsStore.setLastEpisodeId(next.id)
+                                app.container.playbackController.syncCurrentEpisode(next, startPos)
                             }
                         }
                     }
@@ -261,8 +281,11 @@ class PlaybackService : MediaSessionService() {
         @Volatile
         private var voiceBoostEnabled: Boolean = false
 
-        fun buildMediaItem(episode: com.cadence.podcast.data.model.Episode): MediaItem {
-            val uriString = episode.localPath?.takeIf {
+        fun buildMediaItem(
+            episode: com.cadence.podcast.data.model.Episode,
+            overrideUri: String? = null
+        ): MediaItem {
+            val uriString = overrideUri ?: episode.localPath?.takeIf {
                 it.startsWith("content://") || java.io.File(it).exists()
             } ?: episode.audioUrl
             val metadata = MediaMetadata.Builder()

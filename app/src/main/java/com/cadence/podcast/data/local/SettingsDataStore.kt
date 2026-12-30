@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.cadence.podcast.data.model.AppSettings
 import com.cadence.podcast.data.model.AutoDownloadPolicy
+import com.cadence.podcast.data.model.RepeatMode
 import com.cadence.podcast.data.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -33,30 +34,33 @@ class SettingsDataStore(private val context: Context) {
         val KEEP_LATEST_EPISODES = intPreferencesKey("keep_latest_episodes")
         val STREAM_ON_CELLULAR = booleanPreferencesKey("stream_on_cellular")
         val CONTINUOUS_QUEUE = booleanPreferencesKey("continuous_queue")
+        val REPEAT_MODE = stringPreferencesKey("repeat_mode")
         val ONBOARDING_SEEDED = booleanPreferencesKey("onboarding_seeded")
         val LAST_EPISODE_ID = stringPreferencesKey("last_episode_id")
     }
 
-    val settingsFlow: Flow<AppSettings> = context.cadenceDataStore.data.map { prefs ->
-        AppSettings(
-            themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
-                ?: ThemeMode.LIGHT,
-            regionCode = prefs[Keys.REGION_CODE] ?: "in",
-            defaultPlaybackSpeed = prefs[Keys.DEFAULT_SPEED] ?: 1.0f,
-            skipBackSeconds = prefs[Keys.SKIP_BACK_SECONDS] ?: 15,
-            skipForwardSeconds = prefs[Keys.SKIP_FORWARD_SECONDS] ?: 30,
-            trimSilence = prefs[Keys.TRIM_SILENCE] ?: false,
-            voiceBoost = prefs[Keys.VOICE_BOOST] ?: false,
-            autoDownloadPolicy = prefs[Keys.AUTO_DOWNLOAD_POLICY]
-                ?.let { runCatching { AutoDownloadPolicy.valueOf(it) }.getOrNull() }
-                ?: AutoDownloadPolicy.WIFI_ONLY,
-            autoDeletePlayed = prefs[Keys.AUTO_DELETE_PLAYED] ?: true,
-            refreshIntervalHours = prefs[Keys.REFRESH_INTERVAL_HOURS] ?: 4,
-            keepLatestEpisodesPerShow = prefs[Keys.KEEP_LATEST_EPISODES] ?: 3,
-            streamOnCellular = prefs[Keys.STREAM_ON_CELLULAR] ?: true,
-            continuousQueuePlayback = prefs[Keys.CONTINUOUS_QUEUE] ?: true
-        )
-    }
+    private fun readSettings(prefs: Preferences): AppSettings = AppSettings(
+        themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
+            ?: ThemeMode.LIGHT,
+        regionCode = prefs[Keys.REGION_CODE] ?: "in",
+        defaultPlaybackSpeed = prefs[Keys.DEFAULT_SPEED] ?: 1.0f,
+        skipBackSeconds = prefs[Keys.SKIP_BACK_SECONDS] ?: 15,
+        skipForwardSeconds = prefs[Keys.SKIP_FORWARD_SECONDS] ?: 30,
+        trimSilence = prefs[Keys.TRIM_SILENCE] ?: false,
+        voiceBoost = prefs[Keys.VOICE_BOOST] ?: false,
+        autoDownloadPolicy = prefs[Keys.AUTO_DOWNLOAD_POLICY]
+            ?.let { runCatching { AutoDownloadPolicy.valueOf(it) }.getOrNull() }
+            ?: AutoDownloadPolicy.WIFI_ONLY,
+        autoDeletePlayed = prefs[Keys.AUTO_DELETE_PLAYED] ?: true,
+        refreshIntervalHours = prefs[Keys.REFRESH_INTERVAL_HOURS] ?: 4,
+        keepLatestEpisodesPerShow = prefs[Keys.KEEP_LATEST_EPISODES] ?: 3,
+        streamOnCellular = prefs[Keys.STREAM_ON_CELLULAR] ?: true,
+        continuousQueuePlayback = prefs[Keys.CONTINUOUS_QUEUE] ?: true,
+        repeatMode = prefs[Keys.REPEAT_MODE]?.let { runCatching { RepeatMode.valueOf(it) }.getOrNull() }
+            ?: RepeatMode.OFF
+    )
+
+    val settingsFlow: Flow<AppSettings> = context.cadenceDataStore.data.map(::readSettings)
 
     val lastEpisodeIdFlow: Flow<String?> = context.cadenceDataStore.data.map { it[Keys.LAST_EPISODE_ID] }
 
@@ -72,24 +76,7 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {
         context.cadenceDataStore.edit { prefs ->
-            val current = AppSettings(
-                themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
-                    ?: ThemeMode.LIGHT,
-                regionCode = prefs[Keys.REGION_CODE] ?: "in",
-                defaultPlaybackSpeed = prefs[Keys.DEFAULT_SPEED] ?: 1.0f,
-                skipBackSeconds = prefs[Keys.SKIP_BACK_SECONDS] ?: 15,
-                skipForwardSeconds = prefs[Keys.SKIP_FORWARD_SECONDS] ?: 30,
-                trimSilence = prefs[Keys.TRIM_SILENCE] ?: false,
-                voiceBoost = prefs[Keys.VOICE_BOOST] ?: false,
-                autoDownloadPolicy = prefs[Keys.AUTO_DOWNLOAD_POLICY]
-                    ?.let { runCatching { AutoDownloadPolicy.valueOf(it) }.getOrNull() }
-                    ?: AutoDownloadPolicy.WIFI_ONLY,
-                autoDeletePlayed = prefs[Keys.AUTO_DELETE_PLAYED] ?: true,
-                refreshIntervalHours = prefs[Keys.REFRESH_INTERVAL_HOURS] ?: 4,
-                keepLatestEpisodesPerShow = prefs[Keys.KEEP_LATEST_EPISODES] ?: 3,
-                streamOnCellular = prefs[Keys.STREAM_ON_CELLULAR] ?: true,
-                continuousQueuePlayback = prefs[Keys.CONTINUOUS_QUEUE] ?: true
-            )
+            val current = readSettings(prefs)
             val next = transform(current)
             prefs[Keys.THEME_MODE] = next.themeMode.name
             prefs[Keys.REGION_CODE] = next.regionCode
@@ -104,6 +91,7 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.KEEP_LATEST_EPISODES] = next.keepLatestEpisodesPerShow
             prefs[Keys.STREAM_ON_CELLULAR] = next.streamOnCellular
             prefs[Keys.CONTINUOUS_QUEUE] = next.continuousQueuePlayback
+            prefs[Keys.REPEAT_MODE] = next.repeatMode.name
         }
     }
 }

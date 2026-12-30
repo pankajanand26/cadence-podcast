@@ -43,9 +43,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,10 +59,12 @@ import com.cadence.podcast.data.domain.ListeningStatsCalculator
 import com.cadence.podcast.data.model.DiscoveredPodcast
 import com.cadence.podcast.data.model.PlaybackEvent
 import com.cadence.podcast.data.model.Podcast
+import com.cadence.podcast.data.sources.YouTubeAudioResolver
 import com.cadence.podcast.ui.components.ArtworkImage
 import com.cadence.podcast.ui.theme.LocalCadencePalette
 import com.cadence.podcast.ui.theme.MonoStyle
 import com.cadence.podcast.ui.viewmodel.DiscoverUiState
+import com.cadence.podcast.ui.viewmodel.UrlImportState
 
 private val RadioBands = listOf("TECH", "NEWS", "BUSINESS", "DESIGN", "HISTORY", "SCIENCE", "SECURITY")
 
@@ -79,14 +84,31 @@ fun DiscoverScreen(
     onOpenPodcast: (DiscoveredPodcast) -> Unit,
     onSubscribe: (DiscoveredPodcast) -> Unit,
     onAddUrl: (url: String, user: String, pass: String) -> Unit,
+    urlImportState: UrlImportState = UrlImportState(),
+    onCancelUrlImport: () -> Unit = {},
+    onDismissUrlImport: () -> Unit = {},
     bottomPadding: PaddingValues
 ) {
     val palette = LocalCadencePalette.current
-    var showAddUrlSheet by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    var showAddUrlSheet by remember { mutableStateOf(urlImportState.isActive) }
     var sortOption by remember { mutableStateOf(DiscoverSortOption.DEFAULT) }
     var sortAscending by remember { mutableStateOf(DiscoverSortOption.DEFAULT.defaultAscending) }
 
+    androidx.compose.runtime.LaunchedEffect(urlImportState.isActive) {
+        if (urlImportState.isActive) {
+            showAddUrlSheet = true
+        }
+    }
+
     val rawShows = if (state.query.isNotBlank()) state.searchResults else state.topCharts
+    val detectedQueryUrl = remember(state.query) {
+        val candidate = YouTubeAudioResolver.extractFirstUrl(state.query)
+        candidate.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+    }
+    val detectedIsYouTube = remember(detectedQueryUrl) {
+        detectedQueryUrl != null && YouTubeAudioResolver.isYouTubeWatchUrl(detectedQueryUrl)
+    }
 
     val statsByKey = remember(rawShows, subscribedPodcasts, playbackEvents, episodeCountsByPodcast) {
         DiscoverSortHelper.buildStatsMap(
@@ -136,7 +158,10 @@ fun DiscoverScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
                             .background(palette.volt)
-                            .clickable { showAddUrlSheet = true }
+                            .clickable {
+                                onDismissUrlImport()
+                                showAddUrlSheet = true
+                            }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Text(
@@ -157,7 +182,7 @@ fun DiscoverScreen(
                     value = state.query,
                     onValueChange = onQueryChange,
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Tune show, host, or topic…", style = MaterialTheme.typography.bodyLarge) },
+                    placeholder = { Text("Tune show, host, topic, or link…", style = MaterialTheme.typography.bodyLarge) },
                     trailingIcon = {
                         if (state.query.isNotBlank()) {
                             IconButton(onClick = { onQueryChange("") }) {
@@ -174,6 +199,30 @@ fun DiscoverScreen(
                         unfocusedContainerColor = palette.keySurface
                     )
                 )
+                if (detectedQueryUrl != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.volt)
+                            .border(1.dp, palette.onVolt, RoundedCornerShape(6.dp))
+                            .clickable { onAddUrl(detectedQueryUrl, "", "") }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (detectedIsYouTube) "YOUTUBE VIDEO DETECTED" else "SOURCE URL DETECTED",
+                            style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = if (detectedIsYouTube) "OPEN AUDIO →" else "TUNE IN →",
+                            style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt)
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.height(14.dp))
             }
         }
@@ -451,13 +500,30 @@ fun DiscoverScreen(
     }
 
     if (showAddUrlSheet) {
-        var url by remember { mutableStateOf("") }
+        var url by remember { mutableStateOf(urlImportState.url) }
         var showAuth by remember { mutableStateOf(false) }
         var user by remember { mutableStateOf("") }
         var pass by remember { mutableStateOf("") }
+        var sawActive by remember { mutableStateOf(urlImportState.isActive) }
+
+        androidx.compose.runtime.LaunchedEffect(urlImportState.url) {
+            if (urlImportState.url.isNotBlank()) {
+                url = urlImportState.url
+            }
+        }
+        androidx.compose.runtime.LaunchedEffect(urlImportState.isActive, urlImportState.isLoading, urlImportState.errorMessage) {
+            if (urlImportState.isActive) sawActive = true
+            if (sawActive && !urlImportState.isActive && !urlImportState.isLoading && urlImportState.errorMessage == null) {
+                showAddUrlSheet = false
+            }
+        }
 
         ModalBottomSheet(
-            onDismissRequest = { showAddUrlSheet = false },
+            onDismissRequest = {
+                if (urlImportState.isLoading) onCancelUrlImport()
+                onDismissUrlImport()
+                showAddUrlSheet = false
+            },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
@@ -468,14 +534,42 @@ fun DiscoverScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = 24.dp, vertical = 10.dp)
             ) {
-                Text("CONNECT SOURCE URL", style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "CONNECT SOURCE URL",
+                        style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "PASTE",
+                        style = MonoStyle.copy(color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .border(1.dp, palette.hairline, RoundedCornerShape(4.dp))
+                            .clickable(enabled = !urlImportState.isLoading) {
+                                val pasted = clipboard.getText()?.text.orEmpty()
+                                if (pasted.isNotBlank()) {
+                                    url = YouTubeAudioResolver.extractFirstUrl(pasted)
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
                 Spacer(modifier = Modifier.height(6.dp))
-                Text("RSS, Atom, YouTube, Apple, Spotify, or Pocket Casts link.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "RSS, Atom, YouTube video/channel/playlist (audio-only), Apple, Spotify, or Pocket Casts link.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Spacer(modifier = Modifier.height(14.dp))
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
                     placeholder = { Text("https://...") },
+                    enabled = !urlImportState.isLoading,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(6.dp)
@@ -489,26 +583,112 @@ fun DiscoverScreen(
                         .padding(vertical = 8.dp)
                 )
                 if (showAuth) {
-                    OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(6.dp))
+                    OutlinedTextField(
+                        value = user,
+                        onValueChange = { user = it },
+                        label = { Text("Username") },
+                        enabled = !urlImportState.isLoading,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(6.dp)
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(value = pass, onValueChange = { pass = it }, label = { Text("Password / Token") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(6.dp))
+                    OutlinedTextField(
+                        value = pass,
+                        onValueChange = { pass = it },
+                        label = { Text("Password / Token") },
+                        enabled = !urlImportState.isLoading,
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(6.dp)
+                    )
                 }
+
+                if (urlImportState.isLoading) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.keySurface)
+                            .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "${urlImportState.statusMessage} (${urlImportState.elapsedSeconds}s)",
+                            style = MonoStyle.copy(color = MaterialTheme.colorScheme.onBackground),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "CANCEL",
+                            style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold),
+                            modifier = Modifier
+                                .clickable(onClick = onCancelUrlImport)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                } else if (!urlImportState.errorMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.signalRed.copy(alpha = 0.12f))
+                            .border(1.dp, palette.signalRed, RoundedCornerShape(6.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = urlImportState.errorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.signalRed
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = "COPY ERROR",
+                                style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .border(1.dp, palette.signalRed, RoundedCornerShape(4.dp))
+                                    .clickable {
+                                        clipboard.setText(AnnotatedString(urlImportState.errorMessage))
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(16.dp))
                 Button(
                     onClick = {
-                        if (url.isNotBlank()) {
-                            showAddUrlSheet = false
-                            onAddUrl(url.trim(), user, pass)
+                        val target = url.trim()
+                        if (target.isNotBlank()) {
+                            sawActive = true
+                            onAddUrl(target, user, pass)
                         }
                     },
-                    enabled = url.isNotBlank(),
+                    enabled = url.isNotBlank() && !urlImportState.isLoading,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp),
                     shape = RoundedCornerShape(6.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = palette.volt, contentColor = palette.onVolt)
                 ) {
-                    Text("TUNE IN", style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt))
+                    Text(
+                        text = when {
+                            urlImportState.isLoading -> "WORKING…"
+                            !urlImportState.errorMessage.isNullOrBlank() -> "RETRY"
+                            else -> "TUNE IN"
+                        },
+                        style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt)
+                    )
                 }
                 Spacer(modifier = Modifier.height(24.dp))
             }

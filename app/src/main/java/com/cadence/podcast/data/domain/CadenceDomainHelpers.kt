@@ -5,6 +5,7 @@ import com.cadence.podcast.data.model.DiscoveredPodcast
 import com.cadence.podcast.data.model.ListeningStats
 import com.cadence.podcast.data.model.PlaybackEvent
 import com.cadence.podcast.data.model.Podcast
+import com.cadence.podcast.data.model.RepeatMode
 import com.cadence.podcast.data.model.ShowListeningStat
 import com.cadence.podcast.data.model.StatsPeriod
 import com.cadence.podcast.data.parser.TimeUtils
@@ -303,14 +304,19 @@ object QueueOperations {
     fun nextAfter(
         queueIds: List<String>,
         currentEpisodeId: String?,
-        fallbackOrderedIds: List<String> = emptyList()
+        fallbackOrderedIds: List<String> = emptyList(),
+        repeatMode: RepeatMode = RepeatMode.OFF
     ): String? {
         val combined = (queueIds + fallbackOrderedIds.filterNot { it in queueIds }).distinct()
         if (combined.isEmpty()) return null
+        if (repeatMode == RepeatMode.REPEAT_ONE && currentEpisodeId != null) {
+            return currentEpisodeId
+        }
         if (currentEpisodeId == null) return combined.first()
         val idx = combined.indexOf(currentEpisodeId)
         return when {
             idx >= 0 && idx + 1 < combined.size -> combined[idx + 1]
+            idx >= 0 && repeatMode == RepeatMode.REPEAT_ALL -> combined.first()
             idx == -1 -> combined.first()
             else -> null
         }
@@ -319,14 +325,62 @@ object QueueOperations {
     fun previousBefore(
         historyStack: List<String>,
         currentEpisodeId: String?,
-        orderedIds: List<String> = emptyList()
+        orderedIds: List<String> = emptyList(),
+        repeatMode: RepeatMode = RepeatMode.OFF
     ): String? {
         val fromHistory = historyStack.lastOrNull { it != currentEpisodeId }
         if (fromHistory != null) return fromHistory
         if (orderedIds.isEmpty()) return null
         if (currentEpisodeId == null) return orderedIds.first()
         val idx = orderedIds.indexOf(currentEpisodeId)
-        return if (idx > 0) orderedIds[idx - 1] else null
+        return when {
+            idx > 0 -> orderedIds[idx - 1]
+            idx == 0 && repeatMode == RepeatMode.REPEAT_ALL -> orderedIds.last()
+            else -> null
+        }
+    }
+
+    data class AutoAdvanceResult(
+        val nextEpisodeId: String?,
+        val removeFinishedFromQueue: Boolean
+    )
+
+    fun resolveAutoAdvance(
+        queueIds: List<String>,
+        finishedEpisodeId: String,
+        continuousQueuePlayback: Boolean,
+        repeatMode: RepeatMode
+    ): AutoAdvanceResult {
+        return when (repeatMode) {
+            RepeatMode.REPEAT_ONE -> AutoAdvanceResult(
+                nextEpisodeId = finishedEpisodeId,
+                removeFinishedFromQueue = false
+            )
+            RepeatMode.REPEAT_ALL -> {
+                if (queueIds.isEmpty()) {
+                    AutoAdvanceResult(nextEpisodeId = finishedEpisodeId, removeFinishedFromQueue = false)
+                } else {
+                    val idx = queueIds.indexOf(finishedEpisodeId)
+                    val nextId = if (idx >= 0 && idx + 1 < queueIds.size) {
+                        queueIds[idx + 1]
+                    } else {
+                        queueIds.first()
+                    }
+                    AutoAdvanceResult(nextEpisodeId = nextId, removeFinishedFromQueue = false)
+                }
+            }
+            RepeatMode.OFF -> {
+                if (!continuousQueuePlayback) {
+                    AutoAdvanceResult(nextEpisodeId = null, removeFinishedFromQueue = false)
+                } else {
+                    val remaining = queueIds.filterNot { it == finishedEpisodeId }
+                    AutoAdvanceResult(
+                        nextEpisodeId = remaining.firstOrNull(),
+                        removeFinishedFromQueue = finishedEpisodeId in queueIds
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -58,6 +58,7 @@ fun PodcastDetailScreen(
     playbackEvents: List<PlaybackEvent> = emptyList(),
     isLoadingEpisodes: Boolean = false,
     currentEpisodeId: String?,
+    queuedEpisodeIds: Set<String> = emptySet(),
     isPlaying: Boolean,
     onBack: () -> Unit,
     onToggleSubscribe: (Podcast) -> Unit,
@@ -238,7 +239,9 @@ fun PodcastDetailScreen(
                     isCurrent = isCurrent,
                     isPlaying = isCurrent && isPlaying,
                     onLoadClick = { onPlayEpisode(ep) },
-                    onOpenDetails = { sheetEpisode = ep }
+                    onOpenDetails = { sheetEpisode = ep },
+                    isQueued = ep.id in queuedEpisodeIds,
+                    onQueueClick = { onQueueEpisode(ep) }
                 )
             }
         }

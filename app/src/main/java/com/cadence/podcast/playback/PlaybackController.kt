@@ -36,6 +36,8 @@ class PlaybackController(
     private var sleepTimerJob: Job? = null
     private val historyStack = ArrayDeque<String>()
 
+    private val retriedYouTubeIds = mutableSetOf<String>()
+
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
@@ -61,11 +63,20 @@ class PlaybackController(
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                val current = _state.value.currentEpisode
+                val isYouTube = current != null &&
+                    com.cadence.podcast.data.sources.YouTubeAudioResolver.isYouTubeWatchUrl(current.audioUrl)
+                val retryableHttp = isRetryablePlaybackError(error)
+                if (isYouTube && current != null && retryableHttp && retriedYouTubeIds.add(current.id)) {
+                    playEpisode(current, recordInHistory = false, forceRefreshYouTube = true)
+                    return
+                }
+                val detailedMessage = formatPlaybackError(error)
                 _state.update {
                     it.copy(
                         isPlaying = false,
                         isBuffering = false,
-                        errorMessage = error.localizedMessage ?: "Unable to stream episode"
+                        errorMessage = detailedMessage
                     )
                 }
             }
@@ -78,7 +89,8 @@ class PlaybackController(
             it.copy(
                 playbackSpeed = settings.defaultPlaybackSpeed,
                 trimSilence = settings.trimSilence,
-                voiceBoost = settings.voiceBoost
+                voiceBoost = settings.voiceBoost,
+                repeatMode = settings.repeatMode
             )
         }
         if (lastId != null && _state.value.currentEpisode == null) {
@@ -89,7 +101,14 @@ class PlaybackController(
         }
     }
 
-    fun playEpisode(episode: Episode, recordInHistory: Boolean = true) {
+    fun playEpisode(
+        episode: Episode,
+        recordInHistory: Boolean = true,
+        forceRefreshYouTube: Boolean = false
+    ) {
+        if (!forceRefreshYouTube) {
+            retriedYouTubeIds.remove(episode.id)
+        }
         val prevId = _state.value.currentEpisode?.id
         if (recordInHistory && prevId != null && prevId != episode.id) {
             if (historyStack.lastOrNull() != prevId) {
@@ -100,6 +119,36 @@ class PlaybackController(
         scope.launch {
             connect()
             val mc = controller ?: return@launch
+            val isYouTube = com.cadence.podcast.data.sources.YouTubeAudioResolver.isYouTubeWatchUrl(episode.audioUrl)
+            if (isYouTube) {
+                _state.update {
+                    it.copy(
+                        currentEpisode = episode,
+                        isPlaying = false,
+                        isBuffering = true,
+                        positionMs = episode.positionMs,
+                        durationMs = episode.durationMs,
+                        chapters = emptyList(),
+                        transcriptCues = emptyList(),
+                        errorMessage = null
+                    )
+                }
+            }
+
+            val resolvedUri = repository.resolvePlayableAudioUri(
+                episode,
+                forceRefresh = forceRefreshYouTube
+            ).getOrElse { err ->
+                _state.update {
+                    it.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        errorMessage = err.message ?: "Unable to extract YouTube audio stream"
+                    )
+                }
+                return@launch
+            }
+
             val settings = repository.settingsStore.settingsFlow.first()
             val show = repository.getPodcastOnce(episode.podcastId)
             val speed = show?.playbackSpeedOverride ?: settings.defaultPlaybackSpeed
@@ -109,7 +158,7 @@ class PlaybackController(
                 else -> 0L
             }
 
-            val mediaItem = PlaybackService.buildMediaItem(episode)
+            val mediaItem = PlaybackService.buildMediaItem(episode, overrideUri = resolvedUri)
             mc.setMediaItem(mediaItem)
             mc.playbackParameters = PlaybackParameters(speed)
             sendCustomToggle(PlaybackService.CMD_SET_TRIM_SILENCE, settings.trimSilence)
@@ -129,6 +178,7 @@ class PlaybackController(
                     playbackSpeed = speed,
                     trimSilence = settings.trimSilence,
                     voiceBoost = settings.voiceBoost,
+                    repeatMode = settings.repeatMode,
                     chapters = emptyList(),
                     transcriptCues = emptyList(),
                     errorMessage = null
@@ -136,6 +186,36 @@ class PlaybackController(
             }
             loadMetadataExtras(episode)
             startProgressTicker()
+        }
+    }
+
+    fun syncCurrentEpisode(episode: Episode, startPositionMs: Long) {
+        _state.update {
+            it.copy(
+                currentEpisode = episode,
+                isPlaying = true,
+                isBuffering = true,
+                positionMs = startPositionMs,
+                durationMs = episode.durationMs,
+                chapters = emptyList(),
+                transcriptCues = emptyList(),
+                errorMessage = null
+            )
+        }
+        loadMetadataExtras(episode)
+        startProgressTicker()
+    }
+
+    fun cycleRepeatMode(): com.cadence.podcast.data.model.RepeatMode {
+        val next = _state.value.repeatMode.next()
+        setRepeatMode(next)
+        return next
+    }
+
+    fun setRepeatMode(mode: com.cadence.podcast.data.model.RepeatMode) {
+        _state.update { it.copy(repeatMode = mode) }
+        scope.launch {
+            repository.settingsStore.update { it.copy(repeatMode = mode) }
         }
     }
 
@@ -177,8 +257,14 @@ class PlaybackController(
         val nextId = QueueOperations.nextAfter(
             queueIds = queue.map { it.id },
             currentEpisodeId = currentId,
-            fallbackOrderedIds = fallbackFeed.map { it.id }
+            fallbackOrderedIds = fallbackFeed.map { it.id },
+            repeatMode = _state.value.repeatMode
         ) ?: return false
+        if (nextId == currentId && _state.value.repeatMode == com.cadence.podcast.data.model.RepeatMode.REPEAT_ONE) {
+            seekTo(0L)
+            controller?.play()
+            return true
+        }
         val nextEp = queue.firstOrNull { it.id == nextId } ?: fallbackFeed.firstOrNull { it.id == nextId }
         if (nextEp != null) {
             playEpisode(nextEp)
@@ -196,7 +282,8 @@ class PlaybackController(
         val prevId = QueueOperations.previousBefore(
             historyStack = historyStack.toList(),
             currentEpisodeId = currentId,
-            orderedIds = orderedFeed.map { it.id }
+            orderedIds = orderedFeed.map { it.id },
+            repeatMode = _state.value.repeatMode
         )
         if (prevId != null && (posMs < 15_000L || !_state.value.isPlaying)) {
             while (historyStack.isNotEmpty()) {
@@ -287,8 +374,43 @@ class PlaybackController(
         }
     }
 
+    fun retryCurrent() {
+        val current = _state.value.currentEpisode ?: return
+        val isYouTube = com.cadence.podcast.data.sources.YouTubeAudioResolver.isYouTubeWatchUrl(current.audioUrl)
+        playEpisode(current, recordInHistory = false, forceRefreshYouTube = isYouTube)
+    }
+
     fun clearError() {
         _state.update { it.copy(errorMessage = null) }
+    }
+
+    private fun isRetryablePlaybackError(error: androidx.media3.common.PlaybackException): Boolean {
+        val httpCode = findHttpStatusCode(error)
+        if (httpCode != null) {
+            return com.cadence.podcast.data.sources.YouTubeAudioResolver.isRetryableHttpCode(httpCode)
+        }
+        return error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+            error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+    }
+
+    private fun formatPlaybackError(error: androidx.media3.common.PlaybackException): String {
+        val httpCode = findHttpStatusCode(error)
+        val base = error.localizedMessage?.takeIf { it.isNotBlank() } ?: error.errorCodeName
+        return if (httpCode != null) "Playback error (HTTP $httpCode): $base" else base
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun findHttpStatusCode(error: Throwable?): Int? {
+        var cursor = error
+        var depth = 0
+        while (cursor != null && depth < 8) {
+            if (cursor is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                return cursor.responseCode
+            }
+            cursor = cursor.cause
+            depth++
+        }
+        return null
     }
 
     private fun clearSleepTimer() {
