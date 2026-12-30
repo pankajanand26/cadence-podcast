@@ -71,6 +71,7 @@ fun PodcastDetailScreen(
     onDownloadEpisode: (Episode) -> Unit,
     onTogglePlayed: (Episode) -> Unit,
     onToggleSaved: (Episode) -> Unit,
+    onRemoveFromShelf: ((Episode) -> Unit)? = null,
     bottomPadding: PaddingValues
 ) {
     val palette = LocalCadencePalette.current
@@ -278,6 +279,13 @@ fun PodcastDetailScreen(
                 DetailActionLine(if (ep.isPlayed) "MARK UNPLAYED" else "MARK DONE") {
                     onTogglePlayed(ep); sheetEpisode = null
                 }
+                val isEditableShelf = podcast?.feedUrl == "youtube://singles" || podcast?.feedUrl == "local://audio"
+                if (isEditableShelf && onRemoveFromShelf != null) {
+                    DetailActionLine("REMOVE CLIP", tint = palette.signalRed) {
+                        onRemoveFromShelf(ep)
+                        sheetEpisode = null
+                    }
+                }
                 Spacer(modifier = Modifier.height(22.dp))
             }
         }
@@ -329,7 +337,11 @@ fun PodcastDetailScreen(
 }
 
 @Composable
-private fun DetailActionLine(label: String, onClick: () -> Unit) {
+private fun DetailActionLine(
+    label: String,
+    tint: androidx.compose.ui.graphics.Color? = null,
+    onClick: () -> Unit
+) {
     val palette = LocalCadencePalette.current
     Row(
         modifier = Modifier
@@ -338,7 +350,7 @@ private fun DetailActionLine(label: String, onClick: () -> Unit) {
             .padding(vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(label, style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground))
+        Text(label, style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = tint ?: MaterialTheme.colorScheme.onBackground))
         Text("→", style = MonoStyle.copy(color = palette.signalRed))
     }
     HorizontalDivider(thickness = 1.dp, color = palette.hairline)

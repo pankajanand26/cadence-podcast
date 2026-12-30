@@ -299,7 +299,12 @@ class CadenceViewModel(
         urlImportJob?.cancel()
         urlTimerJob?.cancel()
         val isSingleYouTube = com.cadence.podcast.data.sources.YouTubeAudioResolver.isYouTubeWatchUrl(cleanedUrl)
-        val initialStatus = if (isSingleYouTube) "Extracting YouTube audio stream…" else "Resolving source feed…"
+        val isYouTubeCollection = com.cadence.podcast.data.sources.YouTubeAudioResolver.isYouTubeCollectionUrl(cleanedUrl)
+        val initialStatus = when {
+            isSingleYouTube -> "Extracting YouTube audio stream…"
+            isYouTubeCollection -> "Extracting YouTube playlist / channel…"
+            else -> "Resolving source feed…"
+        }
         _urlImportState.value = UrlImportState(
             isActive = true,
             url = cleanedUrl,
@@ -341,6 +346,8 @@ class CadenceViewModel(
                     }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
+            } catch (vm: VirtualMachineError) {
+                throw vm
             } catch (t: Throwable) {
                 urlTimerJob?.cancel()
                 val msg = com.cadence.podcast.data.sources.YouTubeAudioResolver.formatExtractionError(t)
@@ -403,7 +410,7 @@ class CadenceViewModel(
         }
 
     fun refreshSinglePodcast(podcast: Podcast) {
-        if (podcast.feedUrl.startsWith("youtube://") || podcast.feedUrl.startsWith("local://")) {
+        if (podcast.feedUrl == "youtube://singles" || podcast.feedUrl.startsWith("local://")) {
             showToast("Share or paste a new link to add more items")
             return
         }
@@ -416,6 +423,14 @@ class CadenceViewModel(
             } finally {
                 _refreshingPodcastIds.update { it - podcast.id }
             }
+        }
+    }
+
+    fun removeEpisodeFromShelf(episode: Episode) {
+        viewModelScope.launch {
+            playbackController.onEpisodeRemoved(episode.id)
+            repository.removeEpisodeFromShelf(episode.id)
+            showToast("Removed \"${episode.title}\"")
         }
     }
 

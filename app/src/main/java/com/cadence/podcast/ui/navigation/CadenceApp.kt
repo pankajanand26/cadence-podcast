@@ -391,6 +391,7 @@ fun CadenceApp(
                             onDownloadEpisode = viewModel::toggleDownload,
                             onTogglePlayed = viewModel::togglePlayed,
                             onToggleSaved = viewModel::toggleSaved,
+                            onRemoveFromShelf = viewModel::removeEpisodeFromShelf,
                             bottomPadding = PaddingValues(
                                 top = innerPadding.calculateTopPadding(),
                                 bottom = innerPadding.calculateBottomPadding()

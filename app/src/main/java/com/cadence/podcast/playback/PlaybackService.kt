@@ -52,6 +52,8 @@ class PlaybackService : MediaSessionService() {
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var persistJob: Job? = null
+    private var retryJob: Job? = null
+    private val retriedYouTubeIds = mutableSetOf<String>()
     private var activeListenStartElapsedMs: Long? = null
     private var activeListenEpisodeId: String? = null
 
@@ -94,6 +96,9 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    exoPlayer.currentMediaItem?.mediaId?.let { retriedYouTubeIds.remove(it) }
+                }
                 if (playbackState == Player.STATE_ENDED) {
                     val finishedId = exoPlayer.currentMediaItem?.mediaId ?: return
                     val shouldStopForSleepTimer = stopAtEndOfEpisode
@@ -140,8 +145,37 @@ class PlaybackService : MediaSessionService() {
                 }
             }
 
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                val failedId = exoPlayer.currentMediaItem?.mediaId ?: return
+                if (!PlaybackController.isRetryablePlaybackError(error)) return
+                val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                retryJob?.cancel()
+                retryJob = serviceScope.launch {
+                    val ep = app.container.repository.getEpisode(failedId) ?: return@launch
+                    val isYouTube = com.cadence.podcast.data.sources.YouTubeAudioResolver.isYouTubeWatchUrl(ep.audioUrl)
+                    if (!isYouTube || !retriedYouTubeIds.add(ep.id)) return@launch
+
+                    app.container.playbackController.onYouTubeStreamRefreshing(ep.id)
+                    val refreshedUri = app.container.repository.resolvePlayableAudioUri(ep, forceRefresh = true)
+                        .getOrElse { err ->
+                            app.container.playbackController.onPlaybackErrorMessage(
+                                ep.id,
+                                err.message ?: "Unable to refresh YouTube audio stream"
+                            )
+                            return@launch
+                        }
+                    val targetPos = resumePos.takeIf { it > 0L } ?: ep.positionMs
+                    exoPlayer.setMediaItem(buildMediaItem(ep, overrideUri = refreshedUri))
+                    exoPlayer.prepare()
+                    if (targetPos > 0L) exoPlayer.seekTo(targetPos)
+                    exoPlayer.play()
+                    app.container.playbackController.syncCurrentEpisode(ep, targetPos)
+                }
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) {
+                    exoPlayer.currentMediaItem?.mediaId?.let { retriedYouTubeIds.remove(it) }
                     activeListenEpisodeId = exoPlayer.currentMediaItem?.mediaId
                     activeListenStartElapsedMs = android.os.SystemClock.elapsedRealtime()
                     startPersistLoop()

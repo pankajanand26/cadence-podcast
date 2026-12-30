@@ -52,7 +52,12 @@ class PlaybackController(
         mc.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _state.update { it.copy(isPlaying = isPlaying) }
-                if (isPlaying) startProgressTicker() else progressJob?.cancel()
+                if (isPlaying) {
+                    _state.value.currentEpisode?.id?.let { retriedYouTubeIds.remove(it) }
+                    startProgressTicker()
+                } else {
+                    progressJob?.cancel()
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -69,7 +74,8 @@ class PlaybackController(
                     com.cadence.podcast.data.sources.YouTubeAudioResolver.isYouTubeWatchUrl(current.audioUrl)
                 val retryableHttp = isRetryablePlaybackError(error)
                 if (isYouTube && current != null && retryableHttp && retriedYouTubeIds.add(current.id)) {
-                    playEpisode(current, recordInHistory = false, forceRefreshYouTube = true)
+                    // PlaybackService handles automatic 403/410 refresh in background/foreground; show buffering meanwhile
+                    _state.update { it.copy(isPlaying = false, isBuffering = true, errorMessage = null) }
                     return
                 }
                 val detailedMessage = formatPlaybackError(error)
@@ -401,6 +407,39 @@ class PlaybackController(
         }
     }
 
+    fun onYouTubeStreamRefreshing(episodeId: String) {
+        _state.update { s ->
+            if (s.currentEpisode?.id == episodeId) s.copy(isPlaying = false, isBuffering = true, errorMessage = null) else s
+        }
+    }
+
+    fun onPlaybackErrorMessage(episodeId: String, message: String) {
+        _state.update { s ->
+            if (s.currentEpisode?.id == episodeId) s.copy(isPlaying = false, isBuffering = false, errorMessage = message) else s
+        }
+    }
+
+    fun onEpisodeRemoved(episodeId: String) {
+        if (_state.value.currentEpisode?.id == episodeId) {
+            playJob?.cancel()
+            metadataJob?.cancel()
+            controller?.pause()
+            controller?.clearMediaItems()
+            _state.update {
+                it.copy(
+                    currentEpisode = null,
+                    isPlaying = false,
+                    isBuffering = false,
+                    positionMs = 0L,
+                    durationMs = 0L,
+                    chapters = emptyList(),
+                    transcriptCues = emptyList(),
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
     fun retryCurrent() {
         val current = _state.value.currentEpisode ?: return
         val isYouTube = com.cadence.podcast.data.sources.YouTubeAudioResolver.isYouTubeWatchUrl(current.audioUrl)
@@ -409,35 +448,6 @@ class PlaybackController(
 
     fun clearError() {
         _state.update { it.copy(errorMessage = null) }
-    }
-
-    private fun isRetryablePlaybackError(error: androidx.media3.common.PlaybackException): Boolean {
-        val httpCode = findHttpStatusCode(error)
-        if (httpCode != null) {
-            return com.cadence.podcast.data.sources.YouTubeAudioResolver.isRetryableHttpCode(httpCode)
-        }
-        return error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
-            error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
-    }
-
-    private fun formatPlaybackError(error: androidx.media3.common.PlaybackException): String {
-        val httpCode = findHttpStatusCode(error)
-        val base = error.localizedMessage?.takeIf { it.isNotBlank() } ?: error.errorCodeName
-        return if (httpCode != null) "Playback error (HTTP $httpCode): $base" else base
-    }
-
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun findHttpStatusCode(error: Throwable?): Int? {
-        var cursor = error
-        var depth = 0
-        while (cursor != null && depth < 8) {
-            if (cursor is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
-                return cursor.responseCode
-            }
-            cursor = cursor.cause
-            depth++
-        }
-        return null
     }
 
     private fun clearSleepTimer() {
@@ -476,6 +486,37 @@ class PlaybackController(
                 if (!playing) break
                 delay(500L)
             }
+        }
+    }
+
+    companion object {
+        fun isRetryablePlaybackError(error: androidx.media3.common.PlaybackException): Boolean {
+            val httpCode = findHttpStatusCode(error)
+            if (httpCode != null) {
+                return com.cadence.podcast.data.sources.YouTubeAudioResolver.isRetryableHttpCode(httpCode)
+            }
+            return error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+        }
+
+        fun formatPlaybackError(error: androidx.media3.common.PlaybackException): String {
+            val httpCode = findHttpStatusCode(error)
+            val base = error.localizedMessage?.takeIf { it.isNotBlank() } ?: error.errorCodeName
+            return if (httpCode != null) "Playback error (HTTP $httpCode): $base" else base
+        }
+
+        @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+        private fun findHttpStatusCode(error: Throwable?): Int? {
+            var cursor = error
+            var depth = 0
+            while (cursor != null && depth < 8) {
+                if (cursor is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                    return cursor.responseCode
+                }
+                cursor = cursor.cause
+                depth++
+            }
+            return null
         }
     }
 }

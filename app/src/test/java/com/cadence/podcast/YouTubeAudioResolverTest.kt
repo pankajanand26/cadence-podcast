@@ -192,4 +192,75 @@ class YouTubeAudioResolverTest {
             UrlAndShareResolver.extractYouTubeRssUrl("https://www.youtube.com/playlist?list=PL1234567890abcdef")
         )
     }
+
+    @Test
+    fun parsesGoogleVideoExpireTimestampWithSafetyBuffer() {
+        val sampleUrl = "https://rr1---sn-cvh7knzl.googlevideo.com/videoplayback?expire=1735560000&ei=abc&mime=audio%2Fmp4"
+        val expiryMs = YouTubeAudioResolver.extractStreamExpiryMs(sampleUrl)
+        assertEquals(1_735_560_000_000L, expiryMs)
+        assertNull(YouTubeAudioResolver.extractStreamExpiryMs("https://cdn.example.com/audio.mp3"))
+
+        val resolvedAt = 1_735_540_000_000L
+        val buffer = YouTubeAudioResolver.EXPIRY_SAFETY_BUFFER_MS
+        // Before (expire - buffer) -> still fresh even beyond legacy 30m CACHE_TTL_MS
+        assertTrue(
+            YouTubeAudioResolver.isCacheEntryFresh(
+                resolvedAtMs = resolvedAt,
+                nowMs = expiryMs!! - buffer - 1_000L,
+                expiresAtMs = expiryMs
+            )
+        )
+        // Inside safety buffer before expire -> stale
+        assertFalse(
+            YouTubeAudioResolver.isCacheEntryFresh(
+                resolvedAtMs = resolvedAt,
+                nowMs = expiryMs - buffer + 1_000L,
+                expiresAtMs = expiryMs
+            )
+        )
+    }
+
+    @Test
+    fun perCallHttpTraceRemainsIsolatedAcrossConcurrentThreads() {
+        val traceA = mutableListOf<String>()
+        val traceB = mutableListOf<String>()
+        val latch = java.util.concurrent.CountDownLatch(2)
+
+        val t1 = Thread {
+            YouTubeAudioResolver.withHttpTrace(traceA) {
+                YouTubeAudioResolver.recordHttpEvent("A-1")
+                Thread.sleep(25)
+                YouTubeAudioResolver.recordHttpEvent("A-2")
+            }
+            latch.countDown()
+        }
+        val t2 = Thread {
+            YouTubeAudioResolver.withHttpTrace(traceB) {
+                YouTubeAudioResolver.recordHttpEvent("B-1")
+                Thread.sleep(25)
+                YouTubeAudioResolver.recordHttpEvent("B-2")
+            }
+            latch.countDown()
+        }
+        t1.start()
+        t2.start()
+        latch.await()
+
+        assertEquals(listOf("A-1", "A-2"), traceA)
+        assertEquals(listOf("B-1", "B-2"), traceB)
+    }
+
+    @Test
+    fun classifiesYouTubePlaylistsAndChannelsSeparatelyFromWatchVideos() {
+        assertEquals("PL1234567890abcdef", YouTubeAudioResolver.extractPlaylistId("https://www.youtube.com/playlist?list=PL1234567890abcdef"))
+        assertEquals("PLxyz", YouTubeAudioResolver.extractPlaylistId("youtube://playlist/PLxyz"))
+        assertTrue(YouTubeAudioResolver.isYouTubePlaylistUrl("https://www.youtube.com/playlist?list=PL1234567890abcdef"))
+        assertFalse(YouTubeAudioResolver.isYouTubePlaylistUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RD123"))
+
+        assertTrue(YouTubeAudioResolver.isYouTubeChannelUrl("https://www.youtube.com/@lexfridman"))
+        assertTrue(YouTubeAudioResolver.isYouTubeChannelUrl("https://www.youtube.com/channel/UC29ju8bIPH5as8OGnQzwJyA"))
+        assertTrue(YouTubeAudioResolver.isYouTubeCollectionUrl("https://www.youtube.com/@lexfridman"))
+        assertFalse(YouTubeAudioResolver.isYouTubeCollectionUrl("https://youtu.be/bwkG8GMlc8A?si=zKocoN3RML7LTSkr"))
+    }
 }
+

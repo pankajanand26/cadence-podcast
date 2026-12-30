@@ -278,6 +278,17 @@ class PodcastRepository(
         if (YouTubeAudioResolver.isYouTubeWatchUrl(rawUrlOrShare)) {
             return@withContext importSingleYouTubeVideo(rawUrlOrShare)
         }
+        if (YouTubeAudioResolver.isYouTubeCollectionUrl(rawUrlOrShare)) {
+            val collectionResult = importYouTubeCollection(rawUrlOrShare, subscribe = false)
+            if (collectionResult.isSuccess) return@withContext collectionResult
+            // Fallback to YouTube Atom RSS if collection page extraction fails and RSS URL is known
+            val fallbackRss = UrlAndShareResolver.extractYouTubeRssUrl(rawUrlOrShare)
+            if (fallbackRss != null) {
+                val rssRes = fetchAndStoreFeed(fallbackRss, SourceType.YOUTUBE_RSS.id, subscribe = false)
+                if (rssRes.isSuccess) return@withContext rssRes
+            }
+            return@withContext collectionResult
+        }
         when (val resolved = urlResolver.resolve(rawUrlOrShare)) {
             is ResolvedFeed.DirectRss -> {
                 fetchAndStoreFeed(
@@ -302,6 +313,86 @@ class PodcastRepository(
             }
             is ResolvedFeed.Error -> Result.failure(IllegalStateException(resolved.message))
         }
+    }
+
+    suspend fun importYouTubeCollection(
+        rawUrl: String,
+        subscribe: Boolean = false
+    ): Result<Podcast> = withContext(Dispatchers.IO) {
+        val resolved = youTubeAudioResolver.resolveCollection(rawUrl).getOrElse {
+            return@withContext Result.failure(it)
+        }
+        val existing = podcastDao.getByFeedUrl(resolved.feedUrl)
+            ?: podcastDao.getByFeedUrl(resolved.canonicalWebUrl)
+        val podcastId = existing?.id ?: TimeUtils.stableId(resolved.feedUrl.lowercase().trim())
+        val now = System.currentTimeMillis()
+        val latestMs = resolved.items.maxOfOrNull { it.publishedAtMs } ?: now
+
+        val mergedPodcast = Podcast(
+            id = podcastId,
+            title = resolved.title,
+            author = resolved.author,
+            description = resolved.description,
+            feedUrl = existing?.feedUrl ?: resolved.feedUrl,
+            artworkUrl = resolved.artworkUrl.ifBlank { existing?.artworkUrl.orEmpty() },
+            websiteUrl = resolved.canonicalWebUrl,
+            genre = "YouTube",
+            sourceId = SourceType.YOUTUBE_RSS.id,
+            externalId = existing?.externalId?.ifBlank { resolved.externalId } ?: resolved.externalId,
+            isSubscribed = existing?.isSubscribed ?: subscribe,
+            playbackSpeedOverride = existing?.playbackSpeedOverride,
+            autoDownload = existing?.autoDownload ?: false,
+            skipIntroSeconds = existing?.skipIntroSeconds ?: 0,
+            skipOutroSeconds = existing?.skipOutroSeconds ?: 0,
+            fundingUrl = existing?.fundingUrl.orEmpty(),
+            authUsername = existing?.authUsername.orEmpty(),
+            authPassword = existing?.authPassword.orEmpty(),
+            lastUpdatedMs = now,
+            latestEpisodeDateMs = latestMs
+        )
+        podcastDao.upsert(mergedPodcast.toEntity())
+
+        val epEntities = resolved.items.map { item ->
+            val epId = TimeUtils.stableId("$podcastId::${item.videoId}")
+            EpisodeEntity(
+                id = epId,
+                podcastId = podcastId,
+                guid = item.videoId,
+                title = item.title,
+                description = if (item.uploaderName.isNotBlank()) item.uploaderName else mergedPodcast.author,
+                audioUrl = item.watchUrl,
+                mimeType = "audio/mp4",
+                publishedAtMs = item.publishedAtMs,
+                durationMs = item.durationMs,
+                positionMs = 0L,
+                isPlayed = false,
+                isSaved = false,
+                downloadStatus = DownloadStatus.NONE.name,
+                localPath = null,
+                fileSizeBytes = 0L,
+                downloadProgress = 0f,
+                chaptersUrl = null,
+                transcriptUrl = null,
+                transcriptType = null,
+                episodeNumber = null,
+                seasonNumber = null,
+                episodeArtworkUrl = item.artworkUrl.ifBlank { null },
+                linkUrl = item.watchUrl
+            )
+        }
+        if (epEntities.isNotEmpty()) {
+            episodeDao.insertNewEpisodes(epEntities)
+        }
+        podcastDao.updateRefreshTimestamps(podcastId, now, latestMs)
+        Result.success(mergedPodcast)
+    }
+
+    suspend fun removeEpisodeFromShelf(episodeId: String) = withContext(Dispatchers.IO) {
+        val ep = episodeDao.getById(episodeId) ?: return@withContext
+        downloadManager.deleteDownload(episodeId)
+        episodeDao.deleteById(episodeId)
+        val latest = episodeDao.getLatestForPodcast(ep.podcastId, 1).firstOrNull()?.publishedAtMs ?: 0L
+        podcastDao.updateRefreshTimestamps(ep.podcastId, System.currentTimeMillis(), latest)
     }
 
     suspend fun importSingleYouTubeVideo(rawUrl: String): Result<Podcast> = withContext(Dispatchers.IO) {
@@ -480,6 +571,12 @@ class PodcastRepository(
         fallbackArtwork: String = "",
         externalId: String = ""
     ): Result<Podcast> = withContext(Dispatchers.IO) {
+        if (YouTubeAudioResolver.isYouTubeCollectionUrl(feedUrl)) {
+            val ytResult = importYouTubeCollection(feedUrl, subscribe = subscribe)
+            if (ytResult.isSuccess || feedUrl.startsWith("youtube://")) {
+                return@withContext ytResult
+            }
+        }
         try {
             val existing = podcastDao.getByFeedUrl(feedUrl)
             val user = authUsername.ifBlank { existing?.authUsername.orEmpty() }
@@ -565,7 +662,7 @@ class PodcastRepository(
 
     suspend fun refreshAllSubscriptions(triggerAutoDownload: Boolean = false): Int = coroutineScope {
         val subs = podcastDao.getSubscribedOnce().filter {
-            !it.feedUrl.startsWith("local://") && !it.feedUrl.startsWith("youtube://")
+            !it.feedUrl.startsWith("local://") && it.feedUrl != "youtube://singles"
         }
         val settings = settingsStore.settingsFlow.first()
         val isUnmetered = isUnmeteredNetwork()
