@@ -262,5 +262,19 @@ class YouTubeAudioResolverTest {
         assertTrue(YouTubeAudioResolver.isYouTubeCollectionUrl("https://www.youtube.com/@lexfridman"))
         assertFalse(YouTubeAudioResolver.isYouTubeCollectionUrl("https://youtu.be/bwkG8GMlc8A?si=zKocoN3RML7LTSkr"))
     }
+
+    @Test
+    fun extractHttpUrlOnlyIgnoresArbitraryProseWithoutLinks() {
+        assertNull(YouTubeAudioResolver.extractHttpUrlOnly("2. YouTube Audio-Only Improvements\nPer-call HTTP trace..."))
+        assertNull(YouTubeAudioResolver.extractHttpUrlOnly("   "))
+        assertEquals(
+            "https://youtu.be/bwkG8GMlc8A?si=zKocoN3RML7LTSkr",
+            YouTubeAudioResolver.extractHttpUrlOnly("Listen here: https://youtu.be/bwkG8GMlc8A?si=zKocoN3RML7LTSkr!")
+        )
+        assertEquals(
+            "feed://example.com/rss.xml",
+            YouTubeAudioResolver.extractHttpUrlOnly("Subscribe via feed://example.com/rss.xml)")
+        )
+    }
 }
 

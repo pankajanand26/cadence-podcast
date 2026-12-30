@@ -285,13 +285,16 @@ class CadenceViewModel(
         password: String = "",
         onOpened: (String) -> Unit
     ) {
-        val cleanedUrl = com.cadence.podcast.data.sources.YouTubeAudioResolver.extractFirstUrl(rawUrl)
-        if (cleanedUrl.isBlank()) {
+        val extractedLink = com.cadence.podcast.data.sources.YouTubeAudioResolver.extractHttpUrlOnly(rawUrl)
+        val trimmedRaw = rawUrl.trim()
+        val isPlainProse = extractedLink == null && (trimmedRaw.contains('\n') || trimmedRaw.length > 100)
+        val cleanedUrl = extractedLink ?: trimmedRaw
+        if (cleanedUrl.isBlank() || isPlainProse) {
             _urlImportState.value = UrlImportState(
                 isActive = true,
-                url = rawUrl.trim(),
+                url = if (isPlainProse) "" else trimmedRaw,
                 isLoading = false,
-                errorMessage = "Enter a valid podcast or YouTube URL."
+                errorMessage = "No valid RSS, Apple, Spotify, or YouTube URL found. Copy a link and tap PASTE."
             )
             return
         }

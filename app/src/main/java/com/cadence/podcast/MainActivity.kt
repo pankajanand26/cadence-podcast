@@ -46,8 +46,8 @@ class MainActivity : ComponentActivity() {
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val shared = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-                val extractedUrl = com.cadence.podcast.data.sources.YouTubeAudioResolver.extractFirstUrl(shared)
-                if (extractedUrl.isNotBlank()) {
+                val extractedUrl = com.cadence.podcast.data.sources.YouTubeAudioResolver.extractHttpUrlOnly(shared)
+                if (!extractedUrl.isNullOrBlank()) {
                     pendingSharedUrl.value = System.nanoTime() to extractedUrl
                 }
             }

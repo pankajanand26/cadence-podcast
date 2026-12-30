@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -534,6 +536,7 @@ fun DiscoverScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = 24.dp, vertical = 10.dp)
             ) {
+                var clipboardHint by remember { mutableStateOf<String?>(null) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -551,8 +554,12 @@ fun DiscoverScreen(
                             .border(1.dp, palette.hairline, RoundedCornerShape(4.dp))
                             .clickable(enabled = !urlImportState.isLoading) {
                                 val pasted = clipboard.getText()?.text.orEmpty()
-                                if (pasted.isNotBlank()) {
-                                    url = YouTubeAudioResolver.extractFirstUrl(pasted)
+                                val found = YouTubeAudioResolver.extractHttpUrlOnly(pasted)
+                                if (found != null) {
+                                    url = found
+                                    clipboardHint = null
+                                } else {
+                                    clipboardHint = "No URL found on clipboard — copy a YouTube, RSS, Apple, or Spotify link."
                                 }
                             }
                             .padding(horizontal = 8.dp, vertical = 4.dp)
@@ -560,14 +567,17 @@ fun DiscoverScreen(
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    "RSS, Atom, YouTube video/channel/playlist (audio-only), Apple, Spotify, or Pocket Casts link.",
+                    clipboardHint ?: "RSS, Atom, YouTube video/channel/playlist (audio-only), Apple, Spotify, or Pocket Casts link.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (clipboardHint != null) palette.signalRed else MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(14.dp))
                 OutlinedTextField(
                     value = url,
-                    onValueChange = { url = it },
+                    onValueChange = {
+                        url = it
+                        clipboardHint = null
+                    },
                     placeholder = { Text("https://...") },
                     enabled = !urlImportState.isLoading,
                     singleLine = true,
@@ -642,7 +652,12 @@ fun DiscoverScreen(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        SelectionContainer {
+                        SelectionContainer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 180.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
                             Text(
                                 text = urlImportState.errorMessage,
                                 style = MaterialTheme.typography.bodySmall,
