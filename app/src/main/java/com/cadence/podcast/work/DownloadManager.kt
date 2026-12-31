@@ -81,7 +81,7 @@ class EpisodeDownloadManager(
 
         val request = OneTimeWorkRequestBuilder<EpisodeDownloadWorker>()
             .setConstraints(constraints)
-            .setBackoffPolicy(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
             .setInputData(workDataOf(EpisodeDownloadWorker.KEY_EPISODE_ID to episode.id))
             .addTag(DOWNLOAD_WORK_TAG)
             .addTag(episodeTag(episode.id))
