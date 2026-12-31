@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Button
@@ -115,7 +116,8 @@ fun NowPlayingModal(
     onOpenShow: (String) -> Unit,
     onRetry: () -> Unit = {},
     onOpenQueue: () -> Unit = {},
-    onCycleRepeatMode: () -> Unit = {}
+    onCycleRepeatMode: () -> Unit = {},
+    onShareEpisode: (Episode) -> Unit = {}
 ) {
     val episode = state.currentEpisode ?: return
     val palette = LocalCadencePalette.current
@@ -181,16 +183,32 @@ fun NowPlayingModal(
                             style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
                         )
                     }
-                    Text(
-                        text = "${state.playbackSpeed}×",
-                        style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(palette.keySurface)
-                            .border(1.dp, palette.hairline, RoundedCornerShape(4.dp))
-                            .clickable { showAudioSheet = true }
-                            .padding(horizontal = 9.dp, vertical = 6.dp)
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.keySurface)
+                                .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
+                                .clickable { onShareEpisode(episode) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = "Share episode", modifier = Modifier.size(16.dp))
+                        }
+                        Text(
+                            text = "${state.playbackSpeed}×",
+                            style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.keySurface)
+                                .border(1.dp, palette.hairline, RoundedCornerShape(4.dp))
+                                .clickable { showAudioSheet = true }
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                        )
+                    }
                 }
 
                 if (!state.errorMessage.isNullOrBlank()) {

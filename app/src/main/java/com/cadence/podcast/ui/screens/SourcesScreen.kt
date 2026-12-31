@@ -266,19 +266,26 @@ fun SourcesScreen(
     if (showClearDownloadsConfirm) {
         AlertDialog(
             onDismissRequest = { showClearDownloadsConfirm = false },
-            title = { Text("CLEAR DOWNLOADS", style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold)) },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(10.dp),
+            title = { Text("CLEAR ALL DOWNLOADS?", style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold)) },
             text = { Text("Delete all downloaded episodes (${TimeUtils.formatFileSize(downloadedBytes)}) from offline storage?") },
             confirmButton = {
-                Text(
-                    text = "DELETE ALL",
-                    style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold),
+                Box(
                     modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(palette.signalRed)
                         .clickable {
                             showClearDownloadsConfirm = false
                             onClearAllDownloads()
                         }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                )
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = "DELETE ALL",
+                        style = MonoStyle.copy(color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Bold)
+                    )
+                }
             },
             dismissButton = {
                 Text(

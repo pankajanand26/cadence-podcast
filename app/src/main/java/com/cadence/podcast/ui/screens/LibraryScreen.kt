@@ -23,11 +23,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,6 +45,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cadence.podcast.data.domain.EpisodeFilterOption
+import com.cadence.podcast.data.domain.LibraryAndShowFilterHelper
 import com.cadence.podcast.data.model.Episode
 import com.cadence.podcast.data.model.PlaylistWithEpisodes
 import com.cadence.podcast.data.model.Podcast
@@ -60,7 +67,7 @@ private enum class ShelfFilter(val label: String) {
 /**
  * Asymmetric Bauhaus / Magazine Poster Wall ("SHELF"):
  * Shows, dedicated Favourites list (Play All / Queue All), Playlists management,
- * Offline downloads, and quick access to Listening Stats & Sources.
+ * Offline downloads, inline search + Unplayed/Downloaded filters, and Share links.
  */
 @Composable
 fun LibraryScreen(
@@ -69,6 +76,7 @@ fun LibraryScreen(
     favourites: List<Episode>,
     playlists: List<PlaylistWithEpisodes>,
     downloadedBytes: Long,
+    unplayedPodcastIds: Set<String>? = null,
     onOpenPodcast: (String) -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onOpenStats: () -> Unit,
@@ -83,11 +91,36 @@ fun LibraryScreen(
     onQueuePlaylist: (String, Boolean) -> Unit,
     onImportLocalAudio: () -> Unit,
     onGoToSearch: () -> Unit,
+    onSharePodcast: (Podcast) -> Unit = {},
+    onShareEpisode: (Episode) -> Unit = {},
     bottomPadding: PaddingValues
 ) {
     val palette = LocalCadencePalette.current
     var filter by remember { mutableStateOf(ShelfFilter.SHOWS) }
+    var shelfQuery by remember { mutableStateOf("") }
+    var episodeFilter by remember { mutableStateOf(EpisodeFilterOption.ALL) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
+
+    val downloadedPodcastIds = remember(downloads) { downloads.map { it.podcastId }.toSet() }
+    val filteredPodcasts = remember(podcasts, shelfQuery, episodeFilter, downloadedPodcastIds, unplayedPodcastIds) {
+        LibraryAndShowFilterHelper.filterPodcasts(
+            podcasts = podcasts,
+            query = shelfQuery,
+            filter = episodeFilter,
+            downloadedPodcastIds = downloadedPodcastIds,
+            unplayedPodcastIds = unplayedPodcastIds
+        )
+    }
+    val filteredFavourites = remember(favourites, shelfQuery, episodeFilter) {
+        LibraryAndShowFilterHelper.filterEpisodes(favourites, shelfQuery, episodeFilter)
+    }
+    val filteredPlaylists = remember(playlists, shelfQuery, episodeFilter) {
+        LibraryAndShowFilterHelper.filterPlaylists(playlists, shelfQuery, episodeFilter)
+    }
+    val filteredDownloads = remember(downloads, shelfQuery, episodeFilter) {
+        LibraryAndShowFilterHelper.filterEpisodes(downloads, shelfQuery, episodeFilter)
+    }
+    val hasActiveFilter = shelfQuery.isNotBlank() || episodeFilter != EpisodeFilterOption.ALL
 
     LazyColumn(
         modifier = Modifier
@@ -202,7 +235,61 @@ fun LibraryScreen(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = shelfQuery,
+                    onValueChange = { shelfQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Filter shelf shows, favourites, playlists…", style = MaterialTheme.typography.bodyMedium) },
+                    trailingIcon = {
+                        if (shelfQuery.isNotBlank()) {
+                            IconButton(onClick = { shelfQuery = "" }) {
+                                Icon(Icons.Rounded.Close, "Clear shelf search", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(6.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.onBackground,
+                        unfocusedBorderColor = palette.hairline,
+                        focusedContainerColor = palette.keySurface,
+                        unfocusedContainerColor = palette.keySurface
+                    )
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    EpisodeFilterOption.entries.forEach { opt ->
+                        val active = episodeFilter == opt
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (active) MaterialTheme.colorScheme.onBackground else palette.keySurface)
+                                .border(
+                                    1.dp,
+                                    if (active) MaterialTheme.colorScheme.onBackground else palette.hairline,
+                                    RoundedCornerShape(4.dp)
+                                )
+                                .clickable { episodeFilter = opt }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = opt.label,
+                                style = MonoStyle.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (active) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
             }
         }
 
@@ -217,39 +304,62 @@ fun LibraryScreen(
                             onAction = onGoToSearch
                         )
                     }
-                } else {
-                    val hero = podcasts.first()
+                } else if (filteredPodcasts.isEmpty()) {
                     item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(1.dp, palette.hairline, RoundedCornerShape(8.dp))
-                                .background(palette.keySurface)
-                                .clickable { onOpenPodcast(hero.id) }
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            ArtworkImage(
-                                url = hero.artworkUrl,
-                                title = hero.title,
-                                modifier = Modifier.size(92.dp),
-                                cornerRadius = 6.dp
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("FEATURED", style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold))
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(hero.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(hero.author.uppercase(), style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
+                        EmptyStateMessage(
+                            title = "No matching shows",
+                            subtitle = "Try another keyword or clear active Shelf filters.",
+                            actionLabel = "Clear filters",
+                            onAction = {
+                                shelfQuery = ""
+                                episodeFilter = EpisodeFilterOption.ALL
                             }
+                        )
+                    }
+                } else {
+                    val hero = filteredPodcasts.first()
+                    if (!hasActiveFilter) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(1.dp, palette.hairline, RoundedCornerShape(8.dp))
+                                    .background(palette.keySurface)
+                                    .clickable { onOpenPodcast(hero.id) }
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                ArtworkImage(
+                                    url = hero.artworkUrl,
+                                    title = hero.title,
+                                    modifier = Modifier.size(92.dp),
+                                    cornerRadius = 6.dp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("FEATURED", style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold))
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(hero.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(hero.author.uppercase(), style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant), maxLines = 1)
+                                }
+                                IconButton(onClick = { onSharePodcast(hero) }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = "Share show",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
                         }
-                        Spacer(modifier = Modifier.height(14.dp))
                     }
 
-                    val rest = podcasts.drop(1).chunked(2)
+                    val gridShows = if (hasActiveFilter) filteredPodcasts else filteredPodcasts.drop(1)
+                    val rest = gridShows.chunked(2)
                     items(rest) { pair ->
                         Row(
                             modifier = Modifier
@@ -273,20 +383,37 @@ fun LibraryScreen(
                                         cornerRadius = 8.dp
                                     )
                                     Spacer(modifier = Modifier.height(8.dp))
-                                    Text(
-                                        text = podcast.title,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onBackground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = podcast.author.uppercase(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = podcast.title,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onBackground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = podcast.author.uppercase(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.Share,
+                                            contentDescription = "Share show",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .clickable { onSharePodcast(podcast) }
+                                                .padding(3.dp)
+                                        )
+                                    }
                                 }
                             }
                             if (pair.size == 1) {
@@ -303,6 +430,18 @@ fun LibraryScreen(
                         EmptyStateMessage(
                             title = "No favourites yet",
                             subtitle = "Tap Favourite on any episode to collect your all-time picks here."
+                        )
+                    }
+                } else if (filteredFavourites.isEmpty()) {
+                    item {
+                        EmptyStateMessage(
+                            title = "No matching favourites",
+                            subtitle = "Clear Shelf search or filter chips to see all favourite episodes.",
+                            actionLabel = "Clear filters",
+                            onAction = {
+                                shelfQuery = ""
+                                episodeFilter = EpisodeFilterOption.ALL
+                            }
                         )
                     }
                 } else {
@@ -342,7 +481,7 @@ fun LibraryScreen(
                         Spacer(modifier = Modifier.height(12.dp))
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 1.dp, color = MaterialTheme.colorScheme.onBackground)
                     }
-                    items(favourites, key = { "fav_${it.id}" }) { ep ->
+                    items(filteredFavourites, key = { "fav_${it.id}" }) { ep ->
                         ShelfEpisodeLine(
                             ep = ep,
                             trailing = {
@@ -354,6 +493,14 @@ fun LibraryScreen(
                                             .clip(RoundedCornerShape(4.dp))
                                             .clickable { onAddEpisodeToPlaylist(ep) }
                                             .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = "Share episode",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clickable { onShareEpisode(ep) }
                                     )
                                     Icon(
                                         imageVector = Icons.Rounded.Favorite,
@@ -410,8 +557,20 @@ fun LibraryScreen(
                             onAction = { showCreatePlaylist = true }
                         )
                     }
+                } else if (filteredPlaylists.isEmpty()) {
+                    item {
+                        EmptyStateMessage(
+                            title = "No matching playlists",
+                            subtitle = "Clear Shelf search or filter chips to see all playlists.",
+                            actionLabel = "Clear filters",
+                            onAction = {
+                                shelfQuery = ""
+                                episodeFilter = EpisodeFilterOption.ALL
+                            }
+                        )
+                    }
                 } else {
-                    items(playlists, key = { "pl_${it.playlist.id}" }) { pwe ->
+                    items(filteredPlaylists, key = { "pl_${it.playlist.id}" }) { pwe ->
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -512,9 +671,37 @@ fun LibraryScreen(
                             onAction = onImportLocalAudio
                         )
                     }
+                } else if (filteredDownloads.isEmpty()) {
+                    item {
+                        EmptyStateMessage(
+                            title = "No matching offline files",
+                            subtitle = "Clear Shelf search or filter chips to see all downloaded episodes.",
+                            actionLabel = "Clear filters",
+                            onAction = {
+                                shelfQuery = ""
+                                episodeFilter = EpisodeFilterOption.ALL
+                            }
+                        )
+                    }
                 } else {
-                    items(downloads, key = { "dl_${it.id}" }) { ep ->
-                        ShelfEpisodeLine(ep = ep, onClick = { onPlayEpisode(ep) })
+                    items(filteredDownloads, key = { "dl_${it.id}" }) { ep ->
+                        ShelfEpisodeLine(
+                            ep = ep,
+                            trailing = {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = "Share episode",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clickable { onShareEpisode(ep) }
+                                    )
+                                    Text("▶", style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold))
+                                }
+                            },
+                            onClick = { onPlayEpisode(ep) }
+                        )
                     }
                 }
             }

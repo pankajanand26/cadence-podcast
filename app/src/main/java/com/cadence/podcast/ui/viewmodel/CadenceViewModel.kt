@@ -154,6 +154,9 @@ class CadenceViewModel(
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toast = _toast.asSharedFlow()
 
+    private val _queueClearedUndo = MutableSharedFlow<List<String>>(extraBufferCapacity = 4)
+    val queueClearedUndo = _queueClearedUndo.asSharedFlow()
+
     private fun showToast(message: String) {
         _toast.tryEmit(message)
     }
@@ -201,6 +204,8 @@ class CadenceViewModel(
         if (q.isNotBlank()) {
             searchJob?.cancel()
             searchJob = viewModelScope.launch { executeSearch(q) }
+        } else {
+            refreshTopCharts()
         }
     }
 
@@ -221,8 +226,9 @@ class CadenceViewModel(
     fun refreshTopCharts(regionOverride: String? = null) {
         viewModelScope.launch {
             val region = regionOverride ?: settings.value.regionCode
+            val sourceFilter = _discoverState.value.selectedSource
             _discoverState.update { it.copy(isLoadingCharts = true) }
-            val charts = repository.loadTopCharts(region)
+            val charts = repository.loadTopCharts(region, sourceFilter)
             _discoverState.update { it.copy(topCharts = charts, isLoadingCharts = false) }
         }
     }
@@ -519,9 +525,22 @@ class CadenceViewModel(
     }
 
     fun clearQueue() {
+        val snapshotIds = queueEpisodes.value.map { it.id }
         viewModelScope.launch {
             repository.clearQueue()
-            showToast("Queue cleared")
+            if (snapshotIds.isNotEmpty()) {
+                _queueClearedUndo.tryEmit(snapshotIds)
+            } else {
+                showToast("Queue cleared")
+            }
+        }
+    }
+
+    fun restoreQueue(episodeIds: List<String>) {
+        if (episodeIds.isEmpty()) return
+        viewModelScope.launch {
+            repository.restoreQueue(episodeIds)
+            showToast("Restored queue (${episodeIds.size})")
         }
     }
 

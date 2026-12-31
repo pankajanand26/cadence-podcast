@@ -251,8 +251,25 @@ class PodcastRepository(
         }
     }
 
-    suspend fun loadTopCharts(regionCode: String = "in"): List<DiscoveredPodcast> {
+    suspend fun loadTopCharts(
+        regionCode: String = "in",
+        filterSource: SourceType? = null
+    ): List<DiscoveredPodcast> {
         val configs = sourceConfigsFlow.first().associateBy { it.type }
+        if (filterSource != null) {
+            val cfg = configs[filterSource]
+            return when (filterSource) {
+                SourceType.APPLE_PODCASTS ->
+                    if (cfg?.enabled == true) safeSuspendOrNull { appleSource.topCharts(cfg, regionCode, 25) }.orEmpty() else emptyList()
+                SourceType.PODCAST_INDEX ->
+                    if (cfg?.enabled == true && cfg.isConfigured) safeSuspendOrNull { podcastIndexSource.topCharts(cfg, regionCode, 25) }.orEmpty() else emptyList()
+                SourceType.FYYD ->
+                    if (cfg?.enabled == true) safeSuspendOrNull { fyydSource.topCharts(cfg, regionCode, 25) }.orEmpty() else emptyList()
+                SourceType.CURATED_RSS ->
+                    if (cfg?.enabled == true) CuratedCatalog.allPodcasts else emptyList()
+                else -> emptyList()
+            }
+        }
         val appleCfg = configs[SourceType.APPLE_PODCASTS]
         if (appleCfg?.enabled == true) {
             val appleCharts = safeSuspendOrNull { appleSource.topCharts(appleCfg, regionCode, 25) }
@@ -771,6 +788,17 @@ class PodcastRepository(
 
     suspend fun clearQueue() {
         queueDao.clear()
+    }
+
+    suspend fun restoreQueue(episodeIds: List<String>) {
+        val clean = episodeIds.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty()) return
+        val now = System.currentTimeMillis()
+        queueDao.replaceQueue(
+            clean.mapIndexed { idx, id ->
+                QueueItemEntity(id, idx, now)
+            }
+        )
     }
 
     suspend fun moveQueueItem(fromIndex: Int, toIndex: Int) {

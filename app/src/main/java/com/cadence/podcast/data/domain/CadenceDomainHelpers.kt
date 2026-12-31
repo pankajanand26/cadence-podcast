@@ -4,14 +4,18 @@ import com.cadence.podcast.data.model.AutoDownloadPolicy
 import com.cadence.podcast.data.model.Chapter
 import com.cadence.podcast.data.model.DailyListeningStat
 import com.cadence.podcast.data.model.DiscoveredPodcast
+import com.cadence.podcast.data.model.DownloadStatus
+import com.cadence.podcast.data.model.Episode
 import com.cadence.podcast.data.model.ListeningStats
 import com.cadence.podcast.data.model.PlaybackEvent
+import com.cadence.podcast.data.model.PlaylistWithEpisodes
 import com.cadence.podcast.data.model.Podcast
 import com.cadence.podcast.data.model.RepeatMode
 import com.cadence.podcast.data.model.ShowListeningStat
 import com.cadence.podcast.data.model.StatsPeriod
 import com.cadence.podcast.data.model.TranscriptCue
 import com.cadence.podcast.data.parser.TimeUtils
+import com.cadence.podcast.data.sources.YouTubeAudioResolver
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -688,5 +692,148 @@ object PlayerGuidanceHelpers {
     }
 }
 
+enum class EpisodeFilterOption(val label: String) {
+    ALL("ALL"),
+    UNPLAYED("UNPLAYED"),
+    DOWNLOADED("DOWNLOADED")
+}
 
+object LibraryAndShowFilterHelper {
+    fun filterEpisodes(
+        episodes: List<Episode>,
+        query: String,
+        filter: EpisodeFilterOption = EpisodeFilterOption.ALL
+    ): List<Episode> {
+        val trimmed = query.trim()
+        return episodes.filter { ep ->
+            val matchesFilter = when (filter) {
+                EpisodeFilterOption.ALL -> true
+                EpisodeFilterOption.UNPLAYED -> !ep.isPlayed
+                EpisodeFilterOption.DOWNLOADED -> ep.downloadStatus == DownloadStatus.DOWNLOADED
+            }
+            if (!matchesFilter) return@filter false
+            if (trimmed.isBlank()) return@filter true
+            ep.title.contains(trimmed, ignoreCase = true) ||
+                ep.podcastTitle.contains(trimmed, ignoreCase = true) ||
+                ep.description.contains(trimmed, ignoreCase = true)
+        }
+    }
 
+    fun filterPodcasts(
+        podcasts: List<Podcast>,
+        query: String,
+        filter: EpisodeFilterOption = EpisodeFilterOption.ALL,
+        downloadedPodcastIds: Set<String> = emptySet(),
+        unplayedPodcastIds: Set<String>? = null
+    ): List<Podcast> {
+        val trimmed = query.trim()
+        return podcasts.filter { show ->
+            val matchesFilter = when (filter) {
+                EpisodeFilterOption.ALL -> true
+                EpisodeFilterOption.DOWNLOADED -> show.id in downloadedPodcastIds
+                EpisodeFilterOption.UNPLAYED -> unplayedPodcastIds == null || show.id in unplayedPodcastIds
+            }
+            if (!matchesFilter) return@filter false
+            if (trimmed.isBlank()) return@filter true
+            show.title.contains(trimmed, ignoreCase = true) ||
+                show.author.contains(trimmed, ignoreCase = true) ||
+                show.genre.contains(trimmed, ignoreCase = true) ||
+                show.description.contains(trimmed, ignoreCase = true)
+        }
+    }
+
+    fun filterPlaylists(
+        playlists: List<PlaylistWithEpisodes>,
+        query: String,
+        filter: EpisodeFilterOption = EpisodeFilterOption.ALL
+    ): List<PlaylistWithEpisodes> {
+        val trimmed = query.trim()
+        return playlists.filter { pwe ->
+            val matchesFilter = when (filter) {
+                EpisodeFilterOption.ALL -> true
+                EpisodeFilterOption.UNPLAYED -> pwe.episodes.any { !it.isPlayed }
+                EpisodeFilterOption.DOWNLOADED -> pwe.episodes.any { it.downloadStatus == DownloadStatus.DOWNLOADED }
+            }
+            if (!matchesFilter) return@filter false
+            if (trimmed.isBlank()) return@filter true
+            pwe.playlist.name.contains(trimmed, ignoreCase = true) ||
+                pwe.playlist.description.contains(trimmed, ignoreCase = true) ||
+                pwe.episodes.any {
+                    it.title.contains(trimmed, ignoreCase = true) ||
+                        it.podcastTitle.contains(trimmed, ignoreCase = true)
+                }
+        }
+    }
+}
+
+enum class DetectedInputUrlKind(
+    val bannerTitle: String,
+    val actionLabel: String
+) {
+    NONE("", ""),
+    YOUTUBE_VIDEO("YOUTUBE VIDEO DETECTED", "OPEN AUDIO →"),
+    YOUTUBE_COLLECTION("YOUTUBE PLAYLIST / CHANNEL DETECTED", "IMPORT AUDIO →"),
+    GENERIC_SOURCE("SOURCE URL DETECTED", "TUNE IN →")
+}
+
+object UrlBannerClassifier {
+    fun classify(rawUrl: String?): DetectedInputUrlKind {
+        val candidate = YouTubeAudioResolver.extractFirstUrl(rawUrl)
+        if (!candidate.startsWith("http://", ignoreCase = true) &&
+            !candidate.startsWith("https://", ignoreCase = true)
+        ) {
+            return DetectedInputUrlKind.NONE
+        }
+        return when {
+            YouTubeAudioResolver.isYouTubeWatchUrl(candidate) -> DetectedInputUrlKind.YOUTUBE_VIDEO
+            YouTubeAudioResolver.isYouTubeCollectionUrl(candidate) -> DetectedInputUrlKind.YOUTUBE_COLLECTION
+            else -> DetectedInputUrlKind.GENERIC_SOURCE
+        }
+    }
+}
+
+object ShareHelper {
+    private fun isHttpUrl(url: String?): Boolean =
+        !url.isNullOrBlank() && (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true))
+
+    fun resolvePodcastShareUrl(podcast: Podcast?): String? {
+        if (podcast == null) return null
+        val feed = podcast.feedUrl.trim()
+        val site = podcast.websiteUrl.trim()
+        if (feed.startsWith("youtube://playlist/", ignoreCase = true)) {
+            val playlistId = feed.substringAfter("youtube://playlist/").trim()
+            if (playlistId.isNotBlank()) return "https://www.youtube.com/playlist?list=$playlistId"
+        }
+        if (YouTubeAudioResolver.isYouTubeCollectionUrl(site)) return site
+        if (feed.equals("youtube://singles", ignoreCase = true) || feed.startsWith("local://", ignoreCase = true)) {
+            return site.takeIf(::isHttpUrl)
+        }
+        if (isHttpUrl(site) && feed.startsWith("https://www.youtube.com/feeds/", ignoreCase = true)) {
+            return site
+        }
+        return feed.takeIf(::isHttpUrl) ?: site.takeIf(::isHttpUrl)
+    }
+
+    fun resolveEpisodeShareUrl(episode: Episode, podcast: Podcast? = null): String? {
+        val videoId = YouTubeAudioResolver.extractVideoId(episode.audioUrl)
+            ?: YouTubeAudioResolver.extractVideoId(episode.linkUrl)
+        if (!videoId.isNullOrBlank()) {
+            return YouTubeAudioResolver.canonicalWatchUrl(videoId)
+        }
+        return episode.linkUrl?.trim()?.takeIf(::isHttpUrl)
+            ?: episode.audioUrl.trim().takeIf(::isHttpUrl)
+            ?: resolvePodcastShareUrl(podcast)
+    }
+
+    fun buildPodcastShareText(podcast: Podcast): String {
+        val header = listOf(podcast.title, podcast.author).filter { it.isNotBlank() }.joinToString(" — ")
+        val url = resolvePodcastShareUrl(podcast)
+        return if (url != null) "$header\n$url" else header
+    }
+
+    fun buildEpisodeShareText(episode: Episode, podcast: Podcast? = null): String {
+        val header = listOf(episode.title, episode.podcastTitle).filter { it.isNotBlank() }.joinToString(" — ")
+        val url = resolveEpisodeShareUrl(episode, podcast)
+        return if (url != null) "$header\n$url" else header
+    }
+}

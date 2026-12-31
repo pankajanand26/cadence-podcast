@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -43,7 +45,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.cadence.podcast.data.domain.ShareHelper
 import com.cadence.podcast.data.model.Episode
+import com.cadence.podcast.data.model.Podcast
 import com.cadence.podcast.data.model.ThemeMode
 import com.cadence.podcast.ui.components.BottomPlayerStrip
 import com.cadence.podcast.ui.components.FloatingPillDock
@@ -105,6 +109,29 @@ fun CadenceApp(
     var showQueueSheet by remember { mutableStateOf(false) }
     var playlistPickerEpisode by remember { mutableStateOf<Episode?>(null) }
     val queuedEpisodeIds = remember(queueEpisodes) { queueEpisodes.map { it.id }.toSet() }
+    val podcastsById = remember(subscribedPodcasts) { subscribedPodcasts.associateBy { it.id } }
+    val unplayedPodcastIds = remember(inboxEpisodes) {
+        inboxEpisodes.filter { !it.isPlayed }.map { it.podcastId }.toSet().takeIf { inboxEpisodes.isNotEmpty() }
+    }
+
+    fun launchShareText(subject: String, text: String) {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        val chooser = Intent.createChooser(sendIntent, "Share via")
+        context.startActivity(chooser)
+    }
+
+    fun shareEpisode(episode: Episode, podcastOverride: Podcast? = null) {
+        val show = podcastOverride ?: podcastsById[episode.podcastId]
+        launchShareText(episode.title, ShareHelper.buildEpisodeShareText(episode, show))
+    }
+
+    fun sharePodcast(podcast: Podcast) {
+        launchShareText(podcast.title, ShareHelper.buildPodcastShareText(podcast))
+    }
 
     val opmlImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -144,10 +171,27 @@ fun CadenceApp(
 
     LaunchedEffect(Unit) {
         var currentSnackbarJob: kotlinx.coroutines.Job? = null
-        viewModel.toast.collect { msg ->
-            currentSnackbarJob?.cancel()
-            currentSnackbarJob = launch {
-                snackbarHostState.showSnackbar(msg)
+        launch {
+            viewModel.toast.collect { msg ->
+                currentSnackbarJob?.cancel()
+                currentSnackbarJob = launch {
+                    snackbarHostState.showSnackbar(msg)
+                }
+            }
+        }
+        launch {
+            viewModel.queueClearedUndo.collect { snapshotIds ->
+                currentSnackbarJob?.cancel()
+                currentSnackbarJob = launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = "Queue cleared (${snapshotIds.size})",
+                        actionLabel = "UNDO",
+                        duration = SnackbarDuration.Short
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        viewModel.restoreQueue(snapshotIds)
+                    }
+                }
             }
         }
     }
@@ -259,6 +303,7 @@ fun CadenceApp(
                             onTogglePlayed = viewModel::togglePlayed,
                             onToggleSaved = viewModel::toggleSaved,
                             onGoToSearch = { navigateDockTab("find") },
+                            onShareEpisode = { ep -> shareEpisode(ep) },
                             bottomPadding = PaddingValues(
                                 top = innerPadding.calculateTopPadding(),
                                 bottom = innerPadding.calculateBottomPadding()
@@ -273,6 +318,7 @@ fun CadenceApp(
                             favourites = savedEpisodes,
                             playlists = playlists,
                             downloadedBytes = downloadedBytes,
+                            unplayedPodcastIds = unplayedPodcastIds,
                             onOpenPodcast = { id -> navController.navigate("podcast/$id") },
                             onOpenPlaylist = { id -> navController.navigate("playlist/$id") },
                             onOpenStats = { navController.navigate("stats") },
@@ -287,6 +333,8 @@ fun CadenceApp(
                             onQueuePlaylist = viewModel::queuePlaylist,
                             onImportLocalAudio = { localAudioLauncher.launch(arrayOf("audio/*")) },
                             onGoToSearch = { navigateDockTab("find") },
+                            onSharePodcast = { show -> sharePodcast(show) },
+                            onShareEpisode = { ep -> shareEpisode(ep) },
                             bottomPadding = PaddingValues(
                                 top = innerPadding.calculateTopPadding(),
                                 bottom = innerPadding.calculateBottomPadding()
@@ -300,6 +348,10 @@ fun CadenceApp(
                             subscribedPodcasts = subscribedPodcasts,
                             playbackEvents = playbackEvents,
                             episodeCountsByPodcast = episodeCountsByPodcast,
+                            sourceConfigs = sourceConfigs,
+                            regionCode = settings.regionCode,
+                            onSelectSource = viewModel::selectDiscoverSource,
+                            onSelectRegion = viewModel::setRegion,
                             onQueryChange = viewModel::updateSearchQuery,
                             onOpenPodcast = { show ->
                                 viewModel.openDiscoveredPodcast(show) { id ->
@@ -400,6 +452,8 @@ fun CadenceApp(
                             onTogglePlayed = viewModel::togglePlayed,
                             onToggleSaved = viewModel::toggleSaved,
                             onRemoveFromShelf = viewModel::removeEpisodeFromShelf,
+                            onSharePodcast = { show -> sharePodcast(show) },
+                            onShareEpisode = { ep -> shareEpisode(ep, podcast) },
                             bottomPadding = PaddingValues(
                                 top = innerPadding.calculateTopPadding(),
                                 bottom = innerPadding.calculateBottomPadding()
@@ -513,7 +567,8 @@ fun CadenceApp(
                     onOpenShow = { id -> navController.navigate("podcast/$id") },
                     onRetry = { viewModel.playbackController.retryCurrent() },
                     onOpenQueue = { showQueueSheet = true },
-                    onCycleRepeatMode = viewModel::cycleRepeatMode
+                    onCycleRepeatMode = viewModel::cycleRepeatMode,
+                    onShareEpisode = { ep -> shareEpisode(ep) }
                 )
             }
 

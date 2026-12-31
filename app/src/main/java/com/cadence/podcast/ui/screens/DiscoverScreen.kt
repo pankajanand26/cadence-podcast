@@ -55,12 +55,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cadence.podcast.data.domain.DetectedInputUrlKind
 import com.cadence.podcast.data.domain.DiscoverSortHelper
 import com.cadence.podcast.data.domain.DiscoverSortOption
 import com.cadence.podcast.data.domain.ListeningStatsCalculator
+import com.cadence.podcast.data.domain.UrlBannerClassifier
 import com.cadence.podcast.data.model.DiscoveredPodcast
 import com.cadence.podcast.data.model.PlaybackEvent
 import com.cadence.podcast.data.model.Podcast
+import com.cadence.podcast.data.model.SUPPORTED_REGIONS
+import com.cadence.podcast.data.model.SourceConfig
+import com.cadence.podcast.data.model.SourceType
 import com.cadence.podcast.data.sources.YouTubeAudioResolver
 import com.cadence.podcast.ui.components.ArtworkImage
 import com.cadence.podcast.ui.theme.LocalCadencePalette
@@ -69,11 +74,19 @@ import com.cadence.podcast.ui.viewmodel.DiscoverUiState
 import com.cadence.podcast.ui.viewmodel.UrlImportState
 
 private val RadioBands = listOf("TECH", "NEWS", "BUSINESS", "DESIGN", "HISTORY", "SCIENCE", "SECURITY")
+private val SearchableSourceTypes = setOf(
+    SourceType.APPLE_PODCASTS,
+    SourceType.CURATED_RSS,
+    SourceType.FYYD,
+    SourceType.PODCAST_INDEX,
+    SourceType.LISTEN_NOTES,
+    SourceType.TADDY
+)
 
 /**
  * Tactile Radio Tuner Search ("FIND"):
- * Oversized hairline input + radio band presets + sort bar (by stats & attributes) +
- * per-podcast listening/directory stats + unambiguous Electric Volt SUBSCRIBED badges.
+ * Oversized hairline input + source filters + region picker + radio band presets +
+ * sort bar (by stats & attributes) + per-podcast listening/directory stats.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,6 +95,10 @@ fun DiscoverScreen(
     subscribedPodcasts: List<Podcast>,
     playbackEvents: List<PlaybackEvent>,
     episodeCountsByPodcast: Map<String, Int>,
+    sourceConfigs: List<SourceConfig> = emptyList(),
+    regionCode: String = "in",
+    onSelectSource: (SourceType?) -> Unit = {},
+    onSelectRegion: (String) -> Unit = {},
     onQueryChange: (String) -> Unit,
     onOpenPodcast: (DiscoveredPodcast) -> Unit,
     onSubscribe: (DiscoveredPodcast) -> Unit,
@@ -94,6 +111,7 @@ fun DiscoverScreen(
     val palette = LocalCadencePalette.current
     val clipboard = LocalClipboardManager.current
     var showAddUrlSheet by remember { mutableStateOf(urlImportState.isActive) }
+    var showRegionSheet by remember { mutableStateOf(false) }
     var sortOption by remember { mutableStateOf(DiscoverSortOption.DEFAULT) }
     var sortAscending by remember { mutableStateOf(DiscoverSortOption.DEFAULT.defaultAscending) }
 
@@ -103,13 +121,16 @@ fun DiscoverScreen(
         }
     }
 
+    val activeSearchSources = remember(sourceConfigs) {
+        sourceConfigs.filter { it.type in SearchableSourceTypes && it.enabled && it.isConfigured }
+    }
     val rawShows = if (state.query.isNotBlank()) state.searchResults else state.topCharts
     val detectedQueryUrl = remember(state.query) {
         val candidate = YouTubeAudioResolver.extractFirstUrl(state.query)
         candidate.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
     }
-    val detectedIsYouTube = remember(detectedQueryUrl) {
-        detectedQueryUrl != null && YouTubeAudioResolver.isYouTubeWatchUrl(detectedQueryUrl)
+    val detectedUrlKind = remember(detectedQueryUrl) {
+        if (detectedQueryUrl != null) UrlBannerClassifier.classify(detectedQueryUrl) else DetectedInputUrlKind.NONE
     }
 
     val statsByKey = remember(rawShows, subscribedPodcasts, playbackEvents, episodeCountsByPodcast) {
@@ -152,24 +173,58 @@ fun DiscoverScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val activeLabel = state.selectedSource?.let {
+                        "SOURCE · ${it.shortName.uppercase()}"
+                    } ?: if (activeSearchSources.isNotEmpty()) {
+                        "${activeSearchSources.size} SOURCES ACTIVE"
+                    } else {
+                        "ALL SOURCES ACTIVE"
+                    }
                     Text(
-                        text = "ALL SOURCES ACTIVE",
-                        style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        text = activeLabel,
+                        style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(palette.volt)
-                            .clickable {
-                                onDismissUrlImport()
-                                showAddUrlSheet = true
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "+ RSS / LINK",
-                            style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt)
-                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.keySurface)
+                                .border(1.dp, palette.hairline, RoundedCornerShape(4.dp))
+                                .clickable { showRegionSheet = true }
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "${regionCode.uppercase()} ▾",
+                                style = MonoStyle.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.volt)
+                                .clickable {
+                                    onDismissUrlImport()
+                                    showAddUrlSheet = true
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "+ RSS / LINK",
+                                style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt)
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -201,7 +256,7 @@ fun DiscoverScreen(
                         unfocusedContainerColor = palette.keySurface
                     )
                 )
-                if (detectedQueryUrl != null) {
+                if (detectedQueryUrl != null && detectedUrlKind != DetectedInputUrlKind.NONE) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         modifier = Modifier
@@ -215,17 +270,76 @@ fun DiscoverScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (detectedIsYouTube) "YOUTUBE VIDEO DETECTED" else "SOURCE URL DETECTED",
+                            text = detectedUrlKind.bannerTitle,
                             style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt),
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = if (detectedIsYouTube) "OPEN AUDIO →" else "TUNE IN →",
+                            text = detectedUrlKind.actionLabel,
                             style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt)
                         )
                     }
                 }
                 Spacer(modifier = Modifier.height(14.dp))
+            }
+        }
+
+        // Source Filter Strip
+        if (activeSearchSources.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val allSelected = state.selectedSource == null
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (allSelected) palette.volt else palette.keySurface)
+                            .border(
+                                1.dp,
+                                if (allSelected) palette.onVolt else palette.hairline,
+                                RoundedCornerShape(4.dp)
+                            )
+                            .clickable { onSelectSource(null) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "ALL SOURCES",
+                            style = MonoStyle.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = if (allSelected) palette.onVolt else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        )
+                    }
+                    activeSearchSources.forEach { cfg ->
+                        val active = state.selectedSource == cfg.type
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (active) palette.volt else palette.keySurface)
+                                .border(
+                                    1.dp,
+                                    if (active) palette.onVolt else palette.hairline,
+                                    RoundedCornerShape(4.dp)
+                                )
+                                .clickable { onSelectSource(if (active) null else cfg.type) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = cfg.type.shortName.uppercase(),
+                                style = MonoStyle.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (active) palette.onVolt else MaterialTheme.colorScheme.onBackground
+                                )
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
             }
         }
 
@@ -341,7 +455,7 @@ fun DiscoverScreen(
             }
         }
 
-        if (state.isSearching) {
+        if (state.isSearching || (state.query.isBlank() && state.isLoadingCharts && displayedShows.isEmpty())) {
             item {
                 Box(
                     modifier = Modifier
@@ -350,6 +464,34 @@ fun DiscoverScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                }
+            }
+        } else if (displayedShows.isEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 40.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (state.query.isNotBlank()) {
+                            "No shows found"
+                        } else {
+                            state.selectedSource?.let { "Search ${it.displayName}" } ?: "No charts available"
+                        },
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = if (state.query.isNotBlank()) {
+                            "Try another keyword, clear source filter, or paste an RSS / YouTube link."
+                        } else {
+                            "Enter a query or pick a radio band above to search this source."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         } else {
@@ -390,7 +532,7 @@ fun DiscoverScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = if (state.query.isNotBlank()) "RESULTS" else "TOP FREQUENCIES",
+                        text = if (state.query.isNotBlank()) "RESULTS" else "TOP FREQUENCIES · ${regionCode.uppercase()}",
                         style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     )
                     Text(
@@ -499,6 +641,66 @@ fun DiscoverScreen(
             }
         }
         item { Spacer(modifier = Modifier.height(144.dp)) }
+    }
+
+    if (showRegionSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showRegionSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = "CHARTS REGION",
+                    style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold)
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Select regional store charts and discovery localization.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(thickness = 1.dp, color = palette.hairline)
+                SUPPORTED_REGIONS.forEach { region ->
+                    val active = region.code.equals(regionCode, ignoreCase = true)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(if (active) palette.volt.copy(alpha = 0.16f) else androidx.compose.ui.graphics.Color.Transparent)
+                            .clickable {
+                                showRegionSheet = false
+                                onSelectRegion(region.code)
+                            }
+                            .padding(vertical = 13.dp, horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${region.code.uppercase()} · ${region.name}",
+                            style = MonoStyle.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        )
+                        if (active) {
+                            Text(
+                                text = "ACTIVE",
+                                style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.signalRed)
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = palette.hairline)
+                }
+                Spacer(modifier = Modifier.height(22.dp))
+            }
+        }
     }
 
     if (showAddUrlSheet) {

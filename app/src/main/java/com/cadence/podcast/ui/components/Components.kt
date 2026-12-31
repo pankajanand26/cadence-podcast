@@ -822,6 +822,7 @@ fun QueueModalSheet(
 ) {
     val palette = LocalCadencePalette.current
     val loopActive = repeatMode != CadenceRepeatMode.OFF
+    var showClearConfirm by remember { mutableStateOf(false) }
 
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -881,12 +882,12 @@ fun QueueModalSheet(
                             text = "CLEAR",
                             style = MonoStyle.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = palette.signalRed
                             ),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .border(1.dp, palette.hairline, RoundedCornerShape(4.dp))
-                                .clickable(onClick = onClearQueue)
+                                .border(1.dp, palette.signalRed.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                                .clickable { showClearConfirm = true }
                                 .padding(horizontal = 8.dp, vertical = 5.dp)
                         )
                     }
@@ -1041,6 +1042,52 @@ fun QueueModalSheet(
             }
             Spacer(modifier = Modifier.height(14.dp))
         }
+    }
+
+    if (showClearConfirm) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(10.dp),
+            title = {
+                Text(
+                    text = "CLEAR QUEUE?",
+                    style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.signalRed)
+                )
+            },
+            text = {
+                Text(
+                    text = "Remove all ${queue.size} queued items from Up Next?",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(palette.signalRed)
+                        .clickable {
+                            showClearConfirm = false
+                            onClearQueue()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = "CLEAR QUEUE",
+                        style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = Color.White)
+                    )
+                }
+            },
+            dismissButton = {
+                Text(
+                    text = "CANCEL",
+                    style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+                    modifier = Modifier
+                        .clickable { showClearConfirm = false }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        )
     }
 }
 

@@ -3,6 +3,7 @@ package com.cadence.podcast.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,16 +18,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -41,6 +48,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cadence.podcast.data.domain.EpisodeFilterOption
+import com.cadence.podcast.data.domain.LibraryAndShowFilterHelper
 import com.cadence.podcast.data.domain.ListeningStatsCalculator
 import com.cadence.podcast.data.model.Episode
 import com.cadence.podcast.data.model.PlaybackEvent
@@ -75,11 +84,19 @@ fun PodcastDetailScreen(
     onTogglePlayed: (Episode) -> Unit,
     onToggleSaved: (Episode) -> Unit,
     onRemoveFromShelf: ((Episode) -> Unit)? = null,
+    onSharePodcast: (Podcast) -> Unit = {},
+    onShareEpisode: (Episode) -> Unit = {},
     bottomPadding: PaddingValues
 ) {
     val palette = LocalCadencePalette.current
     var showMenu by remember { mutableStateOf(false) }
     var sheetEpisode by remember { mutableStateOf<Episode?>(null) }
+    var episodeQuery by remember { mutableStateOf("") }
+    var episodeFilter by remember { mutableStateOf(EpisodeFilterOption.ALL) }
+
+    val filteredEpisodes = remember(episodes, episodeQuery, episodeFilter) {
+        LibraryAndShowFilterHelper.filterEpisodes(episodes, episodeQuery, episodeFilter)
+    }
 
     val showEvents = remember(podcast?.id, playbackEvents) {
         val id = podcast?.id ?: return@remember emptyList()
@@ -114,16 +131,29 @@ fun PodcastDetailScreen(
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", modifier = Modifier.size(18.dp))
                 }
                 if (podcast != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.keySurface)
-                            .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
-                            .clickable { showMenu = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.MoreHoriz, contentDescription = "Options", modifier = Modifier.size(18.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.keySurface)
+                                .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
+                                .clickable { onSharePodcast(podcast) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = "Share show", modifier = Modifier.size(17.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.keySurface)
+                                .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
+                                .clickable { showMenu = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.MoreHoriz, contentDescription = "Options", modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
@@ -197,6 +227,82 @@ fun PodcastDetailScreen(
             }
         }
 
+        if (episodes.isNotEmpty() || episodeQuery.isNotBlank() || episodeFilter != EpisodeFilterOption.ALL) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = episodeQuery,
+                        onValueChange = { episodeQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("Filter episodes…", style = MaterialTheme.typography.bodyMedium) },
+                        trailingIcon = {
+                            if (episodeQuery.isNotBlank()) {
+                                IconButton(onClick = { episodeQuery = "" }) {
+                                    Icon(Icons.Rounded.Close, "Clear episode search", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(6.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.onBackground,
+                            unfocusedBorderColor = palette.hairline,
+                            focusedContainerColor = palette.keySurface,
+                            unfocusedContainerColor = palette.keySurface
+                        )
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            EpisodeFilterOption.entries.forEach { opt ->
+                                val active = episodeFilter == opt
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (active) palette.volt else palette.keySurface)
+                                        .border(
+                                            1.dp,
+                                            if (active) palette.onVolt else palette.hairline,
+                                            RoundedCornerShape(4.dp)
+                                        )
+                                        .clickable { episodeFilter = opt }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = opt.label,
+                                        style = MonoStyle.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (active) palette.onVolt else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        if (episodeQuery.isNotBlank() || episodeFilter != EpisodeFilterOption.ALL) {
+                            Text(
+                                text = "${filteredEpisodes.size}/${episodes.size}",
+                                style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold)
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), thickness = 1.dp, color = palette.hairline)
+            }
+        }
+
         if (episodes.isEmpty() && isLoadingEpisodes) {
             item {
                 Column(
@@ -234,8 +340,32 @@ fun PodcastDetailScreen(
                     }
                 }
             }
+        } else if (filteredEpisodes.isEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 40.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("No matching episodes", style = MaterialTheme.typography.titleMedium)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(palette.volt)
+                            .clickable {
+                                episodeQuery = ""
+                                episodeFilter = EpisodeFilterOption.ALL
+                            }
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Text("CLEAR FILTERS", style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.onVolt))
+                    }
+                }
+            }
         } else {
-            itemsIndexed(episodes, key = { _, ep -> ep.id }) { idx, ep ->
+            itemsIndexed(filteredEpisodes, key = { _, ep -> ep.id }) { idx, ep ->
                 val isCurrent = currentEpisodeId == ep.id
                 TimelineEpisodeRow(
                     index = idx,
@@ -287,6 +417,10 @@ fun PodcastDetailScreen(
                 ) { onDownloadEpisode(ep); sheetEpisode = null }
                 DetailActionLine(if (ep.isPlayed) "MARK UNPLAYED" else "MARK DONE") {
                     onTogglePlayed(ep); sheetEpisode = null
+                }
+                DetailActionLine("SHARE EPISODE") {
+                    onShareEpisode(ep)
+                    sheetEpisode = null
                 }
                 val isEditableShelf = podcast?.feedUrl == "youtube://singles" || podcast?.feedUrl == "local://audio"
                 if (isEditableShelf && onRemoveFromShelf != null) {
@@ -346,11 +480,26 @@ fun PodcastDetailScreen(
                     onAdjust = { next -> onSetSkipRules(podcast.id, podcast.skipIntroSeconds, next) }
                 )
                 Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    "REFRESH FEED →",
-                    style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.signalRed),
-                    modifier = Modifier.clickable { showMenu = false; onRefresh(podcast) }.padding(vertical = 12.dp)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "REFRESH FEED →",
+                        style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.signalRed),
+                        modifier = Modifier.clickable { showMenu = false; onRefresh(podcast) }.padding(vertical = 12.dp)
+                    )
+                    Text(
+                        "SHARE SHOW",
+                        style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .border(1.dp, palette.hairline, RoundedCornerShape(4.dp))
+                            .clickable { showMenu = false; onSharePodcast(podcast) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
                 Spacer(modifier = Modifier.height(22.dp))
             }
         }

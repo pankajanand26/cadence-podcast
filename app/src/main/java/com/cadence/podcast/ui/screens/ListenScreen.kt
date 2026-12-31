@@ -96,10 +96,12 @@ fun ListenScreen(
     onTogglePlayed: (Episode) -> Unit,
     onToggleSaved: (Episode) -> Unit,
     onGoToSearch: () -> Unit,
+    onShareEpisode: (Episode) -> Unit = {},
     bottomPadding: PaddingValues
 ) {
     val palette = LocalCadencePalette.current
     var sheetEpisode by remember { mutableStateOf<Episode?>(null) }
+    var showClearQueueConfirm by remember { mutableStateOf(false) }
 
     val queueIndexById = remember(queue) {
         queue.mapIndexed { index, episode -> episode.id to index }.toMap()
@@ -358,7 +360,7 @@ fun ListenScreen(
                             style = MonoStyle.copy(color = palette.signalRed, fontWeight = FontWeight.Bold),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .clickable(onClick = onClearQueue)
+                                .clickable { showClearQueueConfirm = true }
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
@@ -500,6 +502,43 @@ fun ListenScreen(
         item { Spacer(modifier = Modifier.height(144.dp)) }
     }
 
+    if (showClearQueueConfirm) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showClearQueueConfirm = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(10.dp),
+            title = {
+                Text("CLEAR QUEUE?", style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = palette.signalRed))
+            },
+            text = {
+                Text("Remove all ${queue.size} queued episodes from Up Next?")
+            },
+            confirmButton = {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(palette.signalRed)
+                        .clickable {
+                            showClearQueueConfirm = false
+                            onClearQueue()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text("CLEAR QUEUE", style = MonoStyle.copy(fontWeight = FontWeight.Bold, color = Color.White))
+                }
+            },
+            dismissButton = {
+                Text(
+                    text = "CANCEL",
+                    style = MonoStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+                    modifier = Modifier
+                        .clickable { showClearQueueConfirm = false }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        )
+    }
+
     sheetEpisode?.let { ep ->
         val isQueued = queue.any { it.id == ep.id }
         ModalBottomSheet(
@@ -540,6 +579,9 @@ fun ListenScreen(
                 }
                 ActionLine(if (ep.isPlayed) "MARK UNPLAYED" else "MARK DONE") {
                     onTogglePlayed(ep); sheetEpisode = null
+                }
+                ActionLine("SHARE EPISODE") {
+                    onShareEpisode(ep); sheetEpisode = null
                 }
                 Spacer(modifier = Modifier.height(22.dp))
             }
