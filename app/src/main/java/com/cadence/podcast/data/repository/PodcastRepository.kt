@@ -718,7 +718,12 @@ class PodcastRepository(
                         latest.filter { !it.isPlayed && it.downloadStatus == DownloadStatus.NONE.name }
                             .forEach { entity ->
                                 val row = episodeDao.getByIdWithPodcast(entity.id)
-                                if (row != null) downloadManager.enqueueDownload(row.toDomain())
+                                if (row != null) {
+                                    downloadManager.enqueueDownload(
+                                        episode = row.toDomain(),
+                                        requireUnmetered = settings.autoDownloadPolicy == AutoDownloadPolicy.WIFI_ONLY
+                                    )
+                                }
                             }
                     }
                 }

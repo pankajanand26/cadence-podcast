@@ -8,6 +8,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -99,6 +101,10 @@ fun ArtworkImage(
         val request = remember(url) {
             ImageRequest.Builder(context)
                 .data(url)
+                .memoryCacheKey(url)
+                .diskCacheKey(url)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
                 .crossfade(false)
                 .build()
         }
@@ -109,6 +115,7 @@ fun ArtworkImage(
             }
             AsyncImage(
                 model = request,
+                imageLoader = context.imageLoader,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 onSuccess = { loaded = true },

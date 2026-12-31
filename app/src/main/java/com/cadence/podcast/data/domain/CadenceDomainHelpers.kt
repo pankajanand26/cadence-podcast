@@ -837,3 +837,89 @@ object ShareHelper {
         return if (url != null) "$header\n$url" else header
     }
 }
+
+data class HttpRangeDecision(
+    val startByteOffset: Long,
+    val appendToPartFile: Boolean,
+    val totalBytes: Long
+)
+
+object DownloadResumeHelper {
+    private val CONTENT_RANGE_TOTAL_REGEX = Regex("""bytes\s+(?:\d+-\d+|\*)/(\d+)""", RegexOption.IGNORE_CASE)
+    private val CONTENT_RANGE_START_REGEX = Regex("""bytes\s+(\d+)-\d+/(?:\d+|\*)""", RegexOption.IGNORE_CASE)
+
+    fun buildRangeHeaderValue(existingPartBytes: Long): String? =
+        if (existingPartBytes > 0L) "bytes=$existingPartBytes-" else null
+
+    fun parseContentRangeTotalBytes(contentRangeHeader: String?): Long? {
+        if (contentRangeHeader.isNullOrBlank()) return null
+        return CONTENT_RANGE_TOTAL_REGEX.find(contentRangeHeader.trim())
+            ?.groupValues?.getOrNull(1)
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L }
+    }
+
+    fun parseContentRangeStartByte(contentRangeHeader: String?): Long? {
+        if (contentRangeHeader.isNullOrBlank()) return null
+        return CONTENT_RANGE_START_REGEX.find(contentRangeHeader.trim())
+            ?.groupValues?.getOrNull(1)
+            ?.toLongOrNull()
+            ?.takeIf { it >= 0L }
+    }
+
+    fun resolveHttpResponse(
+        responseCode: Int,
+        requestedOffset: Long,
+        contentLength: Long,
+        contentRangeHeader: String?
+    ): HttpRangeDecision {
+        val safeContentLength = contentLength.coerceAtLeast(0L)
+        if (responseCode == 206 && requestedOffset > 0L) {
+            val serverStart = parseContentRangeStartByte(contentRangeHeader)
+            if (serverStart == null || serverStart == requestedOffset) {
+                val total = parseContentRangeTotalBytes(contentRangeHeader)
+                    ?: if (safeContentLength > 0L) requestedOffset + safeContentLength else 0L
+                return HttpRangeDecision(
+                    startByteOffset = requestedOffset,
+                    appendToPartFile = true,
+                    totalBytes = total
+                )
+            }
+        }
+        val total = parseContentRangeTotalBytes(contentRangeHeader) ?: safeContentLength
+        return HttpRangeDecision(
+            startByteOffset = 0L,
+            appendToPartFile = false,
+            totalBytes = total
+        )
+    }
+
+    fun computeProgress(downloadedBytes: Long, totalBytes: Long): Float {
+        if (totalBytes <= 0L) return if (downloadedBytes > 0L) 0.5f else 0f
+        return (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f)
+    }
+
+    fun guessAudioExtension(url: String, mimeType: String): String = when {
+        mimeType.contains("mp4", true) || mimeType.contains("m4a", true) || url.contains(".m4a", true) -> "m4a"
+        mimeType.contains("ogg", true) || url.contains(".ogg", true) -> "ogg"
+        mimeType.contains("opus", true) || url.contains(".opus", true) -> "opus"
+        mimeType.contains("aac", true) || url.contains(".aac", true) -> "aac"
+        mimeType.contains("wav", true) || url.contains(".wav", true) -> "wav"
+        else -> "mp3"
+    }
+
+    fun collectOrphanPartFiles(
+        episodesRoot: java.io.File,
+        activeEpisodeIds: Set<String>
+    ): List<java.io.File> {
+        if (!episodesRoot.exists() || !episodesRoot.isDirectory) return emptyList()
+        return episodesRoot.walkTopDown()
+            .filter { it.isFile && it.name.endsWith(".part", ignoreCase = true) }
+            .filter { file ->
+                val epId = file.name.substringBefore('.')
+                epId.isBlank() || epId !in activeEpisodeIds
+            }
+            .toList()
+    }
+}
+

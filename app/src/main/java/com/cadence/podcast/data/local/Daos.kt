@@ -172,6 +172,9 @@ interface EpisodeDao {
     @Query("SELECT * FROM episodes WHERE downloadStatus = 'DOWNLOADED' AND isPlayed = 1")
     suspend fun getPlayedDownloads(): List<EpisodeEntity>
 
+    @Query("SELECT id FROM episodes WHERE downloadStatus IN ('DOWNLOADING', 'QUEUED')")
+    suspend fun getInFlightDownloadIds(): List<String>
+
     @Query("SELECT * FROM episodes WHERE podcastId = :podcastId ORDER BY publishedAtMs DESC LIMIT :limit")
     suspend fun getLatestForPodcast(podcastId: String, limit: Int): List<EpisodeEntity>
 

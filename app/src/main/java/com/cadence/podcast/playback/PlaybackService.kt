@@ -15,6 +15,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -98,7 +99,11 @@ class PlaybackService : MediaLibraryService() {
         super.onCreate()
         val app = application as CadenceApplication
         val okHttpFactory = OkHttpDataSource.Factory(app.container.mediaHttpClient)
-        val dataSourceFactory = DefaultDataSource.Factory(this, okHttpFactory)
+        val cacheDataSourceFactory = CacheDataSource.Factory()
+            .setCache(app.container.mediaStreamCache)
+            .setUpstreamDataSourceFactory(okHttpFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val dataSourceFactory = DefaultDataSource.Factory(this, cacheDataSourceFactory)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)

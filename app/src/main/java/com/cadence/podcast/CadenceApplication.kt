@@ -1,6 +1,15 @@
 package com.cadence.podcast
 
 import android.app.Application
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.cadence.podcast.data.local.CadenceDatabase
 import com.cadence.podcast.data.local.SettingsDataStore
 import com.cadence.podcast.data.repository.PodcastRepository
@@ -14,8 +23,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import java.io.File
 import java.util.concurrent.TimeUnit
 
+@OptIn(UnstableApi::class)
 class AppContainer(application: Application) {
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -75,6 +86,15 @@ class AppContainer(application: Application) {
         }
         .build()
 
+    val mediaStreamCache: SimpleCache by lazy {
+        val dir = File(application.cacheDir, "media_stream_cache").apply { mkdirs() }
+        SimpleCache(
+            dir,
+            LeastRecentlyUsedCacheEvictor(150L * 1024L * 1024L),
+            StandaloneDatabaseProvider(application)
+        )
+    }
+
     val database: CadenceDatabase = CadenceDatabase.getInstance(application)
     val settingsStore: SettingsDataStore = SettingsDataStore(application)
     val youTubeAudioResolver: YouTubeAudioResolver = YouTubeAudioResolver(youTubeHttpClient)
@@ -101,7 +121,7 @@ class AppContainer(application: Application) {
     val playbackController: PlaybackController = PlaybackController(application, repository)
 }
 
-class CadenceApplication : Application() {
+class CadenceApplication : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
 
@@ -112,8 +132,28 @@ class CadenceApplication : Application() {
         container = AppContainer(this)
         appScope.launch {
             container.repository.ensureDefaultsInitialized()
+            container.downloadManager.reconcileOrphanedDownloads()
             val settings = container.settingsStore.settingsFlow.first()
             FeedRefreshWorker.schedule(this@CadenceApplication, settings.refreshIntervalHours)
         }
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .okHttpClient { container.okHttpClient }
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.20)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(cacheDir, "coil_image_cache"))
+                    .maxSizeBytes(64L * 1024L * 1024L)
+                    .build()
+            }
+            .respectCacheHeaders(false)
+            .crossfade(false)
+            .build()
     }
 }
