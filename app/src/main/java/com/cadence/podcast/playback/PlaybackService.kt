@@ -23,7 +23,6 @@ import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
-import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.cadence.podcast.CadenceApplication
 import com.cadence.podcast.MainActivity
@@ -60,6 +59,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * - Audio focus + automatic pause when headphones disconnect
  * - Trim silence, Voice Boost, Pitch-corrected speed, and Intro/Outro skip enforcement
  */
+@OptIn(UnstableApi::class)
 class PlaybackService : MediaLibraryService() {
 
     private var player: ExoPlayer? = null
@@ -346,7 +346,7 @@ class PlaybackService : MediaLibraryService() {
                     if (item != null) {
                         LibraryResult.ofItem(item, null)
                     } else {
-                        LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+                        LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
                     }
                 }
             }
@@ -376,7 +376,7 @@ class PlaybackService : MediaLibraryService() {
                             repo.observeEpisodesForPodcast(showId).first().take(80).map { buildBrowsableEpisodeItem(it) }
                         }
                         parentId == NODE_FAVOURITES -> repo.savedEpisodesFlow.first().map { buildBrowsableEpisodeItem(it) }
-                        else -> return@future LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+                        else -> return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
                     }
                     val sliced = PlayerGuidanceHelpers.paginate(items, page, pageSize)
                     LibraryResult.ofItemList(ImmutableList.copyOf(sliced), params)

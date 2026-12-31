@@ -541,7 +541,7 @@ fun NowPlayingModal(
                                 item { Text("No chapters attached.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 16.dp)) }
                             } else {
                                 items(state.chapters) { ch ->
-                                    val isCurrentChapter = activeChapter?.startTimeMs == ch.startTimeMs && activeChapter.title == ch.title
+                                    val isCurrentChapter = activeChapter?.startTimeMs == ch.startTimeMs && activeChapter?.title == ch.title
                                     Row(
                                         Modifier
                                             .fillMaxWidth()
