@@ -327,7 +327,8 @@ fun InteractiveWaveformScrubber(
     playheadColor: Color,
     onSeekFraction: (Float) -> Unit,
     modifier: Modifier = Modifier,
-    barCount: Int = 48
+    barCount: Int = 48,
+    chapterMarkers: List<Float> = emptyList()
 ) {
     val amplitudes = remember(seed, barCount) {
         val baseHash = abs(seed.hashCode())
@@ -371,6 +372,23 @@ fun InteractiveWaveformScrubber(
                 topLeft = Offset(x, top),
                 size = Size(barW, bh),
                 cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+            )
+        }
+
+        // Subtle chapter boundary ticks along top & bottom edges
+        chapterMarkers.forEach { frac ->
+            val cx = totalW * frac.coerceIn(0f, 1f)
+            drawLine(
+                color = playheadColor.copy(alpha = 0.55f),
+                start = Offset(cx, 0f),
+                end = Offset(cx, totalH * 0.22f),
+                strokeWidth = 2f
+            )
+            drawLine(
+                color = playheadColor.copy(alpha = 0.55f),
+                start = Offset(cx, totalH * 0.78f),
+                end = Offset(cx, totalH),
+                strokeWidth = 2f
             )
         }
 

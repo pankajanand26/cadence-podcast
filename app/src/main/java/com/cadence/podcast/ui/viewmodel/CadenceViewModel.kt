@@ -698,6 +698,11 @@ class CadenceViewModel(
             if (updated.defaultPlaybackSpeed != previous.defaultPlaybackSpeed) {
                 playbackController.applyDefaultSpeedIfNoOverride(updated.defaultPlaybackSpeed)
             }
+            if (updated.skipBackSeconds != previous.skipBackSeconds ||
+                updated.skipForwardSeconds != previous.skipForwardSeconds
+            ) {
+                playbackController.refreshSkipConfig(updated.skipBackSeconds, updated.skipForwardSeconds)
+            }
             if (updated.refreshIntervalHours != previous.refreshIntervalHours) {
                 repository.scheduleBackgroundRefresh(updated.refreshIntervalHours)
             }

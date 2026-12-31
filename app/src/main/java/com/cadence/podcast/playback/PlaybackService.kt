@@ -3,25 +3,38 @@ package com.cadence.podcast.playback
 import android.app.PendingIntent
 import android.content.Intent
 import android.media.audiofx.LoudnessEnhancer
+import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CommandButton
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.cadence.podcast.CadenceApplication
 import com.cadence.podcast.MainActivity
+import com.cadence.podcast.R
+import com.cadence.podcast.data.domain.PlayerGuidanceHelpers
 import com.cadence.podcast.data.domain.SkipRulesEvaluator
+import com.cadence.podcast.data.model.Episode
+import com.cadence.podcast.data.model.Podcast
+import com.cadence.podcast.data.model.RepeatMode
+import com.cadence.podcast.data.model.SleepTimerOption
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -32,28 +45,30 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Background Media3 MediaSessionService powering:
+ * Background Media3 MediaLibraryService powering:
  * - Gapless background & lock-screen playback
+ * - Android Auto / Wear OS browse tree (Queue, Recent, Subscriptions, Favourites) + search
+ * - Dynamic notification/lock-screen skip buttons synced with user skip settings
+ * - Service-owned sleep timer surviving UI/Activity teardown
  * - Audio focus + automatic pause when headphones disconnect
- * - Trim silence (ExoPlayer skipSilenceEnabled)
- * - Voice Boost (Android LoudnessEnhancer gain boost)
- * - Pitch-corrected playback speed (0.5x - 3.0x)
- * - Automatic position persistence & continuous Up Next queue advancement
+ * - Trim silence, Voice Boost, Pitch-corrected speed, and Intro/Outro skip enforcement
  */
-class PlaybackService : MediaSessionService() {
+class PlaybackService : MediaLibraryService() {
 
     private var player: ExoPlayer? = null
-    private var mediaSession: MediaSession? = null
+    private var mediaSession: MediaLibrarySession? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var persistJob: Job? = null
     private var retryJob: Job? = null
+    private var sleepTimerJob: Job? = null
     private val retriedYouTubeIds = mutableSetOf<String>()
     private var activeListenStartElapsedMs: Long? = null
     private var activeListenEpisodeId: String? = null
@@ -62,7 +77,19 @@ class PlaybackService : MediaSessionService() {
     private var stopAtEndOfEpisode: Boolean = false
 
     @Volatile
+    private var activeSleepOption: SleepTimerOption = SleepTimerOption.OFF
+
+    @Volatile
+    private var sleepTimerEndElapsedMs: Long = 0L
+
+    @Volatile
     private var currentEpisodeSkipOutroSeconds: Int = 0
+
+    @Volatile
+    private var skipBackSeconds: Int = 15
+
+    @Volatile
+    private var skipForwardSeconds: Int = 30
 
     private var outroSkippedEpisodeId: String? = null
 
@@ -110,7 +137,7 @@ class PlaybackService : MediaSessionService() {
                 }
                 if (exoPlayer.isPlaying) {
                     activeListenEpisodeId = nextId
-                    activeListenStartElapsedMs = android.os.SystemClock.elapsedRealtime()
+                    activeListenStartElapsedMs = SystemClock.elapsedRealtime()
                 }
             }
 
@@ -157,7 +184,7 @@ class PlaybackService : MediaSessionService() {
                 if (isPlaying) {
                     exoPlayer.currentMediaItem?.mediaId?.let { retriedYouTubeIds.remove(it) }
                     activeListenEpisodeId = exoPlayer.currentMediaItem?.mediaId
-                    activeListenStartElapsedMs = android.os.SystemClock.elapsedRealtime()
+                    activeListenStartElapsedMs = SystemClock.elapsedRealtime()
                     startPersistLoop()
                 } else {
                     flushListeningDelta(completed = false)
@@ -175,37 +202,357 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        mediaSession = MediaSession.Builder(this, exoPlayer)
-            .setSessionActivity(openAppIntent)
-            .setCallback(object : MediaSession.Callback {
-                override fun onCustomCommand(
-                    session: MediaSession,
-                    controller: MediaSession.ControllerInfo,
-                    customCommand: SessionCommand,
-                    args: Bundle
-                ): ListenableFuture<SessionResult> {
-                    when (customCommand.customAction) {
-                        CMD_SET_TRIM_SILENCE -> {
-                            val enabled = args.getBoolean(ARG_ENABLED, false)
-                            exoPlayer.skipSilenceEnabled = enabled
-                        }
-                        CMD_SET_VOICE_BOOST -> {
-                            val enabled = args.getBoolean(ARG_ENABLED, false)
-                            applyVoiceBoost(enabled, exoPlayer.audioSessionId)
-                        }
-                        CMD_SET_STOP_AT_END_OF_EPISODE -> {
-                            stopAtEndOfEpisode = args.getBoolean(ARG_ENABLED, false)
-                        }
-                        CMD_SET_SKIP_OUTRO_SECONDS -> {
-                            currentEpisodeSkipOutroSeconds = args.getInt(ARG_SECONDS, 0).coerceAtLeast(0)
-                            outroSkippedEpisodeId = null
+        val callback = object : MediaLibrarySession.Callback {
+            override fun onConnect(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo
+            ): MediaSession.ConnectionResult {
+                val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                    .buildUpon()
+                    .add(SessionCommand(CMD_SET_TRIM_SILENCE, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_SET_VOICE_BOOST, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_SET_STOP_AT_END_OF_EPISODE, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_SET_SKIP_OUTRO_SECONDS, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_SET_SLEEP_TIMER, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_REFRESH_SKIP_CONFIG, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_SKIP_BACK, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_SKIP_FORWARD, Bundle.EMPTY))
+                    .build()
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(sessionCommands)
+                    .setCustomLayout(buildSkipButtons())
+                    .build()
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                customCommand: SessionCommand,
+                args: Bundle
+            ): ListenableFuture<SessionResult> {
+                when (customCommand.customAction) {
+                    CMD_SET_TRIM_SILENCE -> {
+                        exoPlayer.skipSilenceEnabled = args.getBoolean(ARG_ENABLED, false)
+                    }
+                    CMD_SET_VOICE_BOOST -> {
+                        applyVoiceBoost(args.getBoolean(ARG_ENABLED, false), exoPlayer.audioSessionId)
+                    }
+                    CMD_SET_STOP_AT_END_OF_EPISODE -> {
+                        val enabled = args.getBoolean(ARG_ENABLED, false)
+                        applySleepTimerInService(if (enabled) SleepTimerOption.END_OF_EPISODE else SleepTimerOption.OFF)
+                    }
+                    CMD_SET_SKIP_OUTRO_SECONDS -> {
+                        currentEpisodeSkipOutroSeconds = args.getInt(ARG_SECONDS, 0).coerceAtLeast(0)
+                        outroSkippedEpisodeId = null
+                    }
+                    CMD_SET_SLEEP_TIMER -> {
+                        val optionName = args.getString(ARG_SLEEP_OPTION)
+                        val opt = optionName?.let { runCatching { SleepTimerOption.valueOf(it) }.getOrNull() }
+                            ?: SleepTimerOption.OFF
+                        applySleepTimerInService(opt)
+                    }
+                    CMD_REFRESH_SKIP_CONFIG -> {
+                        skipBackSeconds = args.getInt(ARG_SKIP_BACK, skipBackSeconds).coerceIn(1, 300)
+                        skipForwardSeconds = args.getInt(ARG_SKIP_FORWARD, skipForwardSeconds).coerceIn(1, 300)
+                        updateSkipCustomLayout()
+                    }
+                    CMD_SKIP_BACK -> seekBySeconds(-skipBackSeconds)
+                    CMD_SKIP_FORWARD -> seekBySeconds(skipForwardSeconds)
+                }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+
+            override fun onAddMediaItems(
+                mediaSession: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                mediaItems: List<MediaItem>
+            ): ListenableFuture<List<MediaItem>> {
+                return serviceScope.future(Dispatchers.IO) {
+                    val repo = app.container.repository
+                    val settings = app.container.settingsStore.settingsFlow.first()
+                    val resolved = mutableListOf<MediaItem>()
+                    mediaItems.forEachIndexed { idx, item ->
+                        if (item.localConfiguration != null) {
+                            resolved += item
+                        } else if (item.mediaId.isNotBlank()) {
+                            val ep = repo.getEpisode(item.mediaId)
+                            if (ep != null) {
+                                val uri = repo.resolvePlayableAudioUri(ep).getOrNull()
+                                if (uri != null) {
+                                    resolved += buildMediaItem(ep, overrideUri = uri)
+                                    if (idx == 0) {
+                                        val show = repo.getPodcastOnce(ep.podcastId)
+                                        val startPos = SkipRulesEvaluator.resolveStartPositionMs(
+                                            episodePositionMs = ep.positionMs,
+                                            isPlayed = ep.isPlayed,
+                                            durationMs = ep.durationMs,
+                                            skipIntroSeconds = show?.skipIntroSeconds ?: 0
+                                        )
+                                        val speed = show?.playbackSpeedOverride ?: settings.defaultPlaybackSpeed
+                                        currentEpisodeSkipOutroSeconds = show?.skipOutroSeconds ?: 0
+                                        repo.settingsStore.setLastEpisodeId(ep.id)
+                                        withContext(Dispatchers.Main.immediate) {
+                                            exoPlayer.playbackParameters = PlaybackParameters(speed)
+                                            if (startPos > 0L) exoPlayer.seekTo(startPos)
+                                            app.container.playbackController.syncCurrentEpisode(ep, startPos)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    resolved
                 }
-            })
+            }
+
+            override fun onGetLibraryRoot(
+                session: MediaLibrarySession,
+                browser: MediaSession.ControllerInfo,
+                params: LibraryParams?
+            ): ListenableFuture<LibraryResult<MediaItem>> {
+                val root = MediaItem.Builder()
+                    .setMediaId(ROOT_ID)
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle("Cadence")
+                            .setIsBrowsable(true)
+                            .setIsPlayable(false)
+                            .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                            .build()
+                    )
+                    .build()
+                return Futures.immediateFuture(LibraryResult.ofItem(root, params))
+            }
+
+            override fun onGetItem(
+                session: MediaLibrarySession,
+                browser: MediaSession.ControllerInfo,
+                mediaId: String
+            ): ListenableFuture<LibraryResult<MediaItem>> {
+                return serviceScope.future(Dispatchers.IO) {
+                    val repo = app.container.repository
+                    val item = when {
+                        mediaId == ROOT_ID -> buildFolderItem(ROOT_ID, "Cadence", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                        mediaId == NODE_QUEUE -> buildFolderItem(NODE_QUEUE, "Up Next Queue", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+                        mediaId == NODE_RECENT -> buildFolderItem(NODE_RECENT, "Recent Episodes", MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS)
+                        mediaId == NODE_SHOWS -> buildFolderItem(NODE_SHOWS, "Subscriptions", MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS)
+                        mediaId == NODE_FAVOURITES -> buildFolderItem(NODE_FAVOURITES, "Favourites", MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS)
+                        mediaId.startsWith(SHOW_PREFIX) -> {
+                            val showId = mediaId.removePrefix(SHOW_PREFIX)
+                            repo.getPodcastOnce(showId)?.let { buildBrowsablePodcastItem(it) }
+                        }
+                        else -> repo.getEpisode(mediaId)?.let { buildBrowsableEpisodeItem(it) }
+                    }
+                    if (item != null) {
+                        LibraryResult.ofItem(item, null)
+                    } else {
+                        LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+                    }
+                }
+            }
+
+            override fun onGetChildren(
+                session: MediaLibrarySession,
+                browser: MediaSession.ControllerInfo,
+                parentId: String,
+                page: Int,
+                pageSize: Int,
+                params: LibraryParams?
+            ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+                return serviceScope.future(Dispatchers.IO) {
+                    val repo = app.container.repository
+                    val items: List<MediaItem> = when {
+                        parentId == ROOT_ID -> listOf(
+                            buildFolderItem(NODE_QUEUE, "Up Next Queue", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
+                            buildFolderItem(NODE_RECENT, "Recent Episodes", MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS),
+                            buildFolderItem(NODE_SHOWS, "Subscriptions", MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS),
+                            buildFolderItem(NODE_FAVOURITES, "Favourites", MediaMetadata.MEDIA_TYPE_FOLDER_PODCASTS)
+                        )
+                        parentId == NODE_QUEUE -> repo.queueEpisodesFlow.first().map { buildBrowsableEpisodeItem(it) }
+                        parentId == NODE_RECENT -> repo.inboxEpisodesFlow.first().take(40).map { buildBrowsableEpisodeItem(it) }
+                        parentId == NODE_SHOWS -> repo.subscribedPodcastsFlow.first().map { buildBrowsablePodcastItem(it) }
+                        parentId.startsWith(SHOW_PREFIX) -> {
+                            val showId = parentId.removePrefix(SHOW_PREFIX)
+                            repo.observeEpisodesForPodcast(showId).first().take(80).map { buildBrowsableEpisodeItem(it) }
+                        }
+                        parentId == NODE_FAVOURITES -> repo.savedEpisodesFlow.first().map { buildBrowsableEpisodeItem(it) }
+                        else -> return@future LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+                    }
+                    val sliced = PlayerGuidanceHelpers.paginate(items, page, pageSize)
+                    LibraryResult.ofItemList(ImmutableList.copyOf(sliced), params)
+                }
+            }
+
+            override fun onSearch(
+                session: MediaLibrarySession,
+                browser: MediaSession.ControllerInfo,
+                query: String,
+                params: LibraryParams?
+            ): ListenableFuture<LibraryResult<Void>> {
+                return serviceScope.future(Dispatchers.IO) {
+                    val matches = searchLocalEpisodes(app, query)
+                    session.notifySearchResultChanged(browser, query, matches.size, params)
+                    LibraryResult.ofVoid()
+                }
+            }
+
+            override fun onGetSearchResult(
+                session: MediaLibrarySession,
+                browser: MediaSession.ControllerInfo,
+                query: String,
+                page: Int,
+                pageSize: Int,
+                params: LibraryParams?
+            ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+                return serviceScope.future(Dispatchers.IO) {
+                    val matches = searchLocalEpisodes(app, query).map { buildBrowsableEpisodeItem(it) }
+                    val sliced = PlayerGuidanceHelpers.paginate(matches, page, pageSize)
+                    LibraryResult.ofItemList(ImmutableList.copyOf(sliced), params)
+                }
+            }
+        }
+
+        val session = MediaLibrarySession.Builder(this, exoPlayer, callback)
+            .setSessionActivity(openAppIntent)
             .build()
+        mediaSession = session
+        updateSkipCustomLayout()
+        publishSleepExtras()
+
+        serviceScope.launch {
+            val s = app.container.settingsStore.settingsFlow.first()
+            skipBackSeconds = s.skipBackSeconds.coerceIn(1, 300)
+            skipForwardSeconds = s.skipForwardSeconds.coerceIn(1, 300)
+            updateSkipCustomLayout()
+        }
     }
+
+    private fun buildSkipButtons(): List<CommandButton> {
+        val backBtn = CommandButton.Builder()
+            .setIconResId(R.drawable.ic_notif_skip_back)
+            .setDisplayName("Back ${skipBackSeconds}s")
+            .setSessionCommand(SessionCommand(CMD_SKIP_BACK, Bundle.EMPTY))
+            .build()
+        val fwdBtn = CommandButton.Builder()
+            .setIconResId(R.drawable.ic_notif_skip_forward)
+            .setDisplayName("Forward ${skipForwardSeconds}s")
+            .setSessionCommand(SessionCommand(CMD_SKIP_FORWARD, Bundle.EMPTY))
+            .build()
+        return listOf(backBtn, fwdBtn)
+    }
+
+    private fun updateSkipCustomLayout() {
+        mediaSession?.setCustomLayout(buildSkipButtons())
+    }
+
+    private fun seekBySeconds(deltaSeconds: Int) {
+        val exo = player ?: return
+        val target = (exo.currentPosition + deltaSeconds * 1000L).coerceAtLeast(0L)
+        val dur = exo.duration.takeIf { it > 0L }
+        val finalPos = if (dur != null) target.coerceAtMost(dur) else target
+        exo.seekTo(finalPos)
+        saveCurrentPositionOnce()
+    }
+
+    private fun applySleepTimerInService(option: SleepTimerOption) {
+        sleepTimerJob?.cancel()
+        activeSleepOption = option
+        when (option) {
+            SleepTimerOption.OFF -> {
+                stopAtEndOfEpisode = false
+                sleepTimerEndElapsedMs = 0L
+                publishSleepExtras()
+            }
+            SleepTimerOption.END_OF_EPISODE -> {
+                stopAtEndOfEpisode = true
+                sleepTimerEndElapsedMs = 0L
+                publishSleepExtras()
+            }
+            else -> {
+                stopAtEndOfEpisode = false
+                val durationMs = option.durationMs ?: 0L
+                if (durationMs <= 0L) {
+                    activeSleepOption = SleepTimerOption.OFF
+                    sleepTimerEndElapsedMs = 0L
+                    publishSleepExtras()
+                    return
+                }
+                sleepTimerEndElapsedMs = SystemClock.elapsedRealtime() + durationMs
+                publishSleepExtras()
+                sleepTimerJob = serviceScope.launch {
+                    delay(durationMs)
+                    player?.pause()
+                    activeSleepOption = SleepTimerOption.OFF
+                    sleepTimerEndElapsedMs = 0L
+                    stopAtEndOfEpisode = false
+                    publishSleepExtras()
+                }
+            }
+        }
+    }
+
+    private fun publishSleepExtras() {
+        val bundle = Bundle().apply {
+            putString(EXTRA_SLEEP_OPTION, activeSleepOption.name)
+            putLong(EXTRA_SLEEP_END_ELAPSED_MS, sleepTimerEndElapsedMs)
+        }
+        mediaSession?.setSessionExtras(bundle)
+    }
+
+    private suspend fun searchLocalEpisodes(app: CadenceApplication, query: String): List<Episode> {
+        val clean = query.trim()
+        val combined = (app.container.repository.inboxEpisodesFlow.first() +
+            app.container.repository.savedEpisodesFlow.first()).distinctBy { it.id }
+        if (clean.isBlank()) return combined.take(30)
+        return combined.filter { ep ->
+            ep.title.contains(clean, ignoreCase = true) ||
+                ep.podcastTitle.contains(clean, ignoreCase = true)
+        }.take(40)
+    }
+
+    private fun buildFolderItem(id: String, title: String, mediaType: Int): MediaItem =
+        MediaItem.Builder()
+            .setMediaId(id)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setIsBrowsable(true)
+                    .setIsPlayable(false)
+                    .setMediaType(mediaType)
+                    .build()
+            )
+            .build()
+
+    private fun buildBrowsablePodcastItem(show: Podcast): MediaItem =
+        MediaItem.Builder()
+            .setMediaId("$SHOW_PREFIX${show.id}")
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(show.title)
+                    .setArtist(show.author)
+                    .setArtworkUri(show.artworkUrl.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+                    .setIsBrowsable(true)
+                    .setIsPlayable(false)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST)
+                    .build()
+            )
+            .build()
+
+    private fun buildBrowsableEpisodeItem(episode: Episode): MediaItem =
+        MediaItem.Builder()
+            .setMediaId(episode.id)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(episode.title)
+                    .setArtist(episode.podcastTitle)
+                    .setAlbumTitle(episode.podcastTitle)
+                    .setArtworkUri(episode.displayArtwork.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
+                    .build()
+            )
+            .build()
 
     private fun attachLoudnessEnhancer(audioSessionId: Int) {
         if (audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
@@ -265,12 +612,15 @@ class PlaybackService : MediaSessionService() {
         val shouldStopForSleepTimer = stopAtEndOfEpisode
         if (shouldStopForSleepTimer) {
             stopAtEndOfEpisode = false
+            activeSleepOption = SleepTimerOption.OFF
+            sleepTimerEndElapsedMs = 0L
+            publishSleepExtras()
         }
         flushListeningDelta(completed = true, overrideEpisodeId = finishedId)
         serviceScope.launch {
             val settings = app.container.settingsStore.settingsFlow.first()
             val shouldMarkPlayed = shouldStopForSleepTimer ||
-                settings.repeatMode != com.cadence.podcast.data.model.RepeatMode.REPEAT_ONE
+                settings.repeatMode != RepeatMode.REPEAT_ONE
             if (shouldMarkPlayed) {
                 app.container.repository.markPlayed(finishedId, true)
             }
@@ -279,7 +629,7 @@ class PlaybackService : MediaSessionService() {
                 app.container.playbackController.onEndOfEpisodeSleepTimerTriggered()
                 return@launch
             }
-            if (settings.repeatMode == com.cadence.podcast.data.model.RepeatMode.REPEAT_ONE) {
+            if (settings.repeatMode == RepeatMode.REPEAT_ONE) {
                 outroSkippedEpisodeId = null
                 exoPlayer.seekTo(0L)
                 exoPlayer.play()
@@ -302,8 +652,8 @@ class PlaybackService : MediaSessionService() {
                     }
                 val nextShow = app.container.repository.getPodcastOnce(next.podcastId)
                 val startPos = SkipRulesEvaluator.resolveStartPositionMs(
-                    episodePositionMs = if (settings.repeatMode == com.cadence.podcast.data.model.RepeatMode.REPEAT_ALL) 0L else next.positionMs,
-                    isPlayed = next.isPlayed || settings.repeatMode == com.cadence.podcast.data.model.RepeatMode.REPEAT_ALL,
+                    episodePositionMs = if (settings.repeatMode == RepeatMode.REPEAT_ALL) 0L else next.positionMs,
+                    isPlayed = next.isPlayed || settings.repeatMode == RepeatMode.REPEAT_ALL,
                     durationMs = next.durationMs,
                     skipIntroSeconds = nextShow?.skipIntroSeconds ?: 0
                 )
@@ -339,7 +689,7 @@ class PlaybackService : MediaSessionService() {
         overrideEpisodeId: String? = null,
         keepActiveSession: Boolean = false
     ): ListeningDeltaSnapshot? {
-        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        val nowElapsed = SystemClock.elapsedRealtime()
         val epId = overrideEpisodeId ?: activeListenEpisodeId ?: player?.currentMediaItem?.mediaId ?: return null
         val start = activeListenStartElapsedMs
         val rawDelta = if (start != null && nowElapsed >= start) nowElapsed - start else 0L
@@ -397,7 +747,7 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val p = player
@@ -410,6 +760,7 @@ class PlaybackService : MediaSessionService() {
         val finalDelta = consumeListeningDeltaSnapshot(completed = false)
         val finalPosition = snapshotCurrentPosition()
         persistJob?.cancel()
+        sleepTimerJob?.cancel()
         serviceScope.cancel()
         if (finalDelta != null || finalPosition != null) {
             val app = application as CadenceApplication
@@ -449,14 +800,32 @@ class PlaybackService : MediaSessionService() {
         const val CMD_SET_VOICE_BOOST = "com.cadence.podcast.SET_VOICE_BOOST"
         const val CMD_SET_STOP_AT_END_OF_EPISODE = "com.cadence.podcast.SET_STOP_AT_END_OF_EPISODE"
         const val CMD_SET_SKIP_OUTRO_SECONDS = "com.cadence.podcast.SET_SKIP_OUTRO_SECONDS"
+        const val CMD_SET_SLEEP_TIMER = "com.cadence.podcast.SET_SLEEP_TIMER"
+        const val CMD_REFRESH_SKIP_CONFIG = "com.cadence.podcast.REFRESH_SKIP_CONFIG"
+        const val CMD_SKIP_BACK = "com.cadence.podcast.SKIP_BACK"
+        const val CMD_SKIP_FORWARD = "com.cadence.podcast.SKIP_FORWARD"
+
         const val ARG_ENABLED = "enabled"
         const val ARG_SECONDS = "seconds"
+        const val ARG_SLEEP_OPTION = "sleep_option"
+        const val ARG_SKIP_BACK = "skip_back"
+        const val ARG_SKIP_FORWARD = "skip_forward"
+
+        const val EXTRA_SLEEP_OPTION = "sleep_option"
+        const val EXTRA_SLEEP_END_ELAPSED_MS = "sleep_end_elapsed_ms"
+
+        const val ROOT_ID = "cadence_root"
+        const val NODE_QUEUE = "cadence_queue"
+        const val NODE_RECENT = "cadence_recent"
+        const val NODE_SHOWS = "cadence_shows"
+        const val NODE_FAVOURITES = "cadence_favourites"
+        const val SHOW_PREFIX = "show:"
 
         @Volatile
         private var voiceBoostEnabled: Boolean = false
 
         fun buildMediaItem(
-            episode: com.cadence.podcast.data.model.Episode,
+            episode: Episode,
             overrideUri: String? = null
         ): MediaItem {
             val uriString = overrideUri ?: episode.localPath?.takeIf {
@@ -466,7 +835,10 @@ class PlaybackService : MediaSessionService() {
                 .setTitle(episode.title)
                 .setArtist(episode.podcastTitle)
                 .setAlbumTitle(episode.podcastTitle)
-                .setArtworkUri(episode.displayArtwork.takeIf { it.isNotBlank() }?.let { android.net.Uri.parse(it) })
+                .setArtworkUri(episode.displayArtwork.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+                .setIsBrowsable(false)
+                .setIsPlayable(true)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
                 .build()
             return MediaItem.Builder()
                 .setMediaId(episode.id)

@@ -47,7 +47,14 @@ class PlaybackController(
     suspend fun connect() {
         if (controller != null) return
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val mc = MediaController.Builder(context, token).buildAsync().await()
+        val mc = MediaController.Builder(context, token)
+            .setListener(object : MediaController.Listener {
+                override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
+                    syncSleepExtras(extras)
+                }
+            })
+            .buildAsync()
+            .await()
         controller = mc
 
         mc.addListener(object : Player.Listener {
@@ -90,7 +97,8 @@ class PlaybackController(
             }
         })
 
-        // Restore last listened episode into mini-player without auto-playing
+        // Restore active session or last listened episode without interrupting playback
+        val activeMediaId = mc.currentMediaItem?.mediaId
         val lastId = repository.settingsStore.lastEpisodeIdFlow.first()
         val settings = repository.settingsStore.settingsFlow.first()
         _state.update {
@@ -101,14 +109,27 @@ class PlaybackController(
                 repeatMode = settings.repeatMode
             )
         }
-        sendCustomToggle(
-            PlaybackService.CMD_SET_STOP_AT_END_OF_EPISODE,
-            _state.value.sleepTimerOption == SleepTimerOption.END_OF_EPISODE
-        )
-        if (lastId != null && _state.value.currentEpisode == null) {
-            repository.getEpisode(lastId)?.let { ep ->
-                _state.update { it.copy(currentEpisode = ep, positionMs = ep.positionMs, durationMs = ep.durationMs) }
+        refreshSkipConfig(settings.skipBackSeconds, settings.skipForwardSeconds)
+        syncSleepExtras(mc.sessionExtras)
+
+        val targetId = activeMediaId ?: lastId
+        if (targetId != null && _state.value.currentEpisode == null) {
+            repository.getEpisode(targetId)?.let { ep ->
+                val isLiveItem = activeMediaId == ep.id
+                val pos = if (isLiveItem) mc.currentPosition.coerceAtLeast(0L) else ep.positionMs
+                val dur = if (isLiveItem && mc.duration > 0L) mc.duration else ep.durationMs
+                _state.update {
+                    it.copy(
+                        currentEpisode = ep,
+                        isPlaying = isLiveItem && mc.isPlaying,
+                        positionMs = pos,
+                        durationMs = dur
+                    )
+                }
                 loadMetadataExtras(ep)
+                if (isLiveItem && mc.isPlaying) {
+                    startProgressTicker()
+                }
             }
         }
     }
@@ -410,29 +431,66 @@ class PlaybackController(
 
     fun toggleVoiceBoost() = setVoiceBoost(!_state.value.voiceBoost, persist = true)
 
+    fun refreshSkipConfig(skipBackSeconds: Int, skipForwardSeconds: Int) {
+        val bundle = Bundle().apply {
+            putInt(PlaybackService.ARG_SKIP_BACK, skipBackSeconds)
+            putInt(PlaybackService.ARG_SKIP_FORWARD, skipForwardSeconds)
+        }
+        controller?.sendCustomCommand(
+            SessionCommand(PlaybackService.CMD_REFRESH_SKIP_CONFIG, Bundle.EMPTY),
+            bundle
+        )
+    }
+
     fun setSleepTimer(option: SleepTimerOption) {
+        scope.launch {
+            connect()
+            val bundle = Bundle().apply {
+                putString(PlaybackService.ARG_SLEEP_OPTION, option.name)
+            }
+            controller?.sendCustomCommand(
+                SessionCommand(PlaybackService.CMD_SET_SLEEP_TIMER, Bundle.EMPTY),
+                bundle
+            )
+            // Optimistic local state while waiting for sessionExtras confirmation
+            val endElapsed = when (option) {
+                SleepTimerOption.OFF, SleepTimerOption.END_OF_EPISODE -> 0L
+                else -> option.durationMs?.let { android.os.SystemClock.elapsedRealtime() + it } ?: 0L
+            }
+            applySleepTimerUiState(option, endElapsed)
+        }
+    }
+
+    private fun syncSleepExtras(extras: Bundle) {
+        val optionName = extras.getString(PlaybackService.EXTRA_SLEEP_OPTION) ?: return
+        val option = runCatching { SleepTimerOption.valueOf(optionName) }.getOrNull() ?: SleepTimerOption.OFF
+        val endElapsed = extras.getLong(PlaybackService.EXTRA_SLEEP_END_ELAPSED_MS, 0L)
+        applySleepTimerUiState(option, endElapsed)
+    }
+
+    private fun applySleepTimerUiState(option: SleepTimerOption, endElapsedMs: Long) {
         sleepTimerJob?.cancel()
         if (option == SleepTimerOption.OFF) {
-            clearSleepTimer()
+            _state.update { it.copy(sleepTimerOption = SleepTimerOption.OFF, sleepTimerRemainingMs = null) }
             return
         }
         if (option == SleepTimerOption.END_OF_EPISODE) {
-            sendCustomToggle(PlaybackService.CMD_SET_STOP_AT_END_OF_EPISODE, true)
-            _state.update { it.copy(sleepTimerOption = option, sleepTimerRemainingMs = null) }
+            _state.update { it.copy(sleepTimerOption = SleepTimerOption.END_OF_EPISODE, sleepTimerRemainingMs = null) }
             return
         }
-        sendCustomToggle(PlaybackService.CMD_SET_STOP_AT_END_OF_EPISODE, false)
-        val duration = option.durationMs ?: return
-        _state.update { it.copy(sleepTimerOption = option, sleepTimerRemainingMs = duration) }
+        val initialRemaining = (endElapsedMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        if (endElapsedMs <= 0L || initialRemaining == 0L) {
+            _state.update { it.copy(sleepTimerOption = SleepTimerOption.OFF, sleepTimerRemainingMs = null) }
+            return
+        }
+        _state.update { it.copy(sleepTimerOption = option, sleepTimerRemainingMs = initialRemaining) }
         sleepTimerJob = scope.launch {
-            var remaining = duration
-            while (remaining > 0L) {
+            while (true) {
+                val remaining = (endElapsedMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                _state.update { it.copy(sleepTimerRemainingMs = remaining) }
+                if (remaining <= 0L) break
                 delay(1_000L)
-                remaining -= 1_000L
-                _state.update { it.copy(sleepTimerRemainingMs = remaining.coerceAtLeast(0L)) }
             }
-            controller?.pause()
-            clearSleepTimer()
         }
     }
 
@@ -489,12 +547,6 @@ class PlaybackController(
 
     fun clearError() {
         _state.update { it.copy(errorMessage = null) }
-    }
-
-    private fun clearSleepTimer() {
-        sleepTimerJob?.cancel()
-        sendCustomToggle(PlaybackService.CMD_SET_STOP_AT_END_OF_EPISODE, false)
-        _state.update { it.copy(sleepTimerOption = SleepTimerOption.OFF, sleepTimerRemainingMs = null) }
     }
 
     private fun sendCustomToggle(action: String, enabled: Boolean) {

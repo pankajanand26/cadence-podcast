@@ -62,12 +62,17 @@
             </intent-filter>
         </activity>
 
-        <!-- Background Media3 playback service with lock-screen & Android Auto media session -->
+        <!-- Background Media3 MediaLibraryService with lock-screen, notification, Wear & Android Auto browse tree -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <service
             android:name=".playback.PlaybackService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="androidx.media3.session.MediaSessionService" />
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>

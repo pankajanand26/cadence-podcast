@@ -1,6 +1,7 @@
 package com.cadence.podcast.data.domain
 
 import com.cadence.podcast.data.model.AutoDownloadPolicy
+import com.cadence.podcast.data.model.Chapter
 import com.cadence.podcast.data.model.DailyListeningStat
 import com.cadence.podcast.data.model.DiscoveredPodcast
 import com.cadence.podcast.data.model.ListeningStats
@@ -9,6 +10,7 @@ import com.cadence.podcast.data.model.Podcast
 import com.cadence.podcast.data.model.RepeatMode
 import com.cadence.podcast.data.model.ShowListeningStat
 import com.cadence.podcast.data.model.StatsPeriod
+import com.cadence.podcast.data.model.TranscriptCue
 import com.cadence.podcast.data.parser.TimeUtils
 import java.time.Instant
 import java.time.LocalDate
@@ -638,5 +640,53 @@ object SkipRulesEvaluator {
         return cutoffMs > 0L && positionMs >= cutoffMs
     }
 }
+
+object PlayerGuidanceHelpers {
+    fun findActiveChapter(chapters: List<Chapter>, positionMs: Long): Chapter? {
+        if (chapters.isEmpty()) return null
+        val safePos = positionMs.coerceAtLeast(0L)
+        return chapters
+            .filter { ch ->
+                ch.startTimeMs <= safePos && (ch.endTimeMs == null || safePos < ch.endTimeMs)
+            }
+            .maxByOrNull { it.startTimeMs }
+    }
+
+    fun chapterMarkerFractions(chapters: List<Chapter>, durationMs: Long): List<Float> {
+        if (chapters.isEmpty() || durationMs <= 0L) return emptyList()
+        return chapters.mapNotNull { ch ->
+            val frac = ch.startTimeMs.toFloat() / durationMs.toFloat()
+            if (frac > 0.005f && frac < 0.995f) frac else null
+        }.distinct()
+    }
+
+    fun findActiveCueIndex(cues: List<TranscriptCue>, positionMs: Long): Int {
+        if (cues.isEmpty()) return -1
+        val safePos = positionMs.coerceAtLeast(0L)
+        val exact = cues.indexOfFirst { cue ->
+            safePos >= cue.startTimeMs && safePos < cue.endTimeMs
+        }
+        if (exact >= 0) return exact
+        return cues.indexOfLast { it.startTimeMs <= safePos }
+    }
+
+    fun filterTranscriptCues(cues: List<TranscriptCue>, query: String): List<TranscriptCue> {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return cues
+        return cues.filter { cue ->
+            cue.text.contains(trimmed, ignoreCase = true) ||
+                (cue.speaker?.contains(trimmed, ignoreCase = true) == true)
+        }
+    }
+
+    fun <T> paginate(items: List<T>, page: Int, pageSize: Int): List<T> {
+        if (items.isEmpty()) return emptyList()
+        if (page < 0 || pageSize <= 0 || pageSize == Int.MAX_VALUE) return items
+        val from = (page.toLong() * pageSize.toLong()).coerceAtMost(items.size.toLong()).toInt()
+        val to = (from.toLong() + pageSize.toLong()).coerceAtMost(items.size.toLong()).toInt()
+        return if (from >= to) emptyList() else items.subList(from, to)
+    }
+}
+
 
 
