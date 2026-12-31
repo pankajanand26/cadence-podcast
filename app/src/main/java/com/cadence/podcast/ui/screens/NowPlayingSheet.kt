@@ -234,7 +234,7 @@ fun NowPlayingModal(
                         horizontalArrangement = Arrangement.spacedBy(20.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val platterSize = (maxHeight * 0.56f).coerceIn(110.dp, 210.dp)
+                        val platterSize = (this@BoxWithConstraints.maxHeight * 0.56f).coerceIn(110.dp, 210.dp)
                         Column(
                             modifier = Modifier
                                 .weight(0.42f)
@@ -304,9 +304,12 @@ fun NowPlayingModal(
                     }
                 } else {
                     val platterSize = if (isCompactHeight) {
-                        (maxHeight * 0.28f).coerceIn(124.dp, 210.dp)
+                        (this@BoxWithConstraints.maxHeight * 0.28f).coerceIn(124.dp, 210.dp)
                     } else {
-                        minOf(maxWidth * 0.64f, maxHeight * 0.34f).coerceIn(170.dp, 270.dp)
+                        minOf(
+                            this@BoxWithConstraints.maxWidth * 0.64f,
+                            this@BoxWithConstraints.maxHeight * 0.34f
+                        ).coerceIn(170.dp, 270.dp)
                     }
                     val blockGap = if (isCompactHeight) 12.dp else 20.dp
 
